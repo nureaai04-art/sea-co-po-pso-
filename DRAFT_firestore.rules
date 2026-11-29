@@ -1,0 +1,382 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helper Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'nureaai04@gmail.com';
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        isBootstrappedAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isActiveUser() {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'ACTIVE';
+    }
+
+    function hasValidTeacherInvite(inviteId) {
+      return isValidId(inviteId) &&
+        exists(/databases/$(database)/documents/teacherInvites/$(inviteId)) &&
+        get(/databases/$(database)/documents/teacherInvites/$(inviteId)).data.email == request.auth.token.email &&
+        get(/databases/$(database)/documents/teacherInvites/$(inviteId)).data.status in ['INVITED', 'ACTIVE'];
+    }
+
+    function isSubjectAssignedTeacher(subjectId) {
+      return isVerified() &&
+        isActiveUser() &&
+        exists(/databases/$(database)/documents/subjects/$(subjectId)) && (
+          get(/databases/$(database)/documents/subjects/$(subjectId)).data.assignedTeacherUid == request.auth.uid ||
+          get(/databases/$(database)/documents/subjects/$(subjectId)).data.assignedTeacherEmail == request.auth.token.email
+        );
+    }
+
+    function isOptString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isReqString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'assignedSubjectIds', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'department', 'inviteId', 'assignedSubjectIds', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isReqString(data.email, 3, 200) &&
+        isReqString(data.displayName, 1, 120) &&
+        data.role in ['ADMIN', 'TEACHER'] &&
+        isOptString(data.get('department', null), 120) &&
+        isOptString(data.get('inviteId', null), 128) &&
+        data.assignedSubjectIds is list &&
+        data.assignedSubjectIds.size() <= 20 &&
+        (data.assignedSubjectIds.size() == 0 || data.assignedSubjectIds[0] is string) &&
+        data.status in ['ACTIVE', 'INACTIVE'] &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidAdminMarker(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        isValidId(data.uid) &&
+        isReqString(data.email, 3, 200) &&
+        data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
+    function isValidTeacherInvite(data) {
+      return data.keys().hasAll(['email', 'displayName', 'assignedSubjectIds', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'displayName', 'department', 'assignedSubjectIds', 'status', 'claimedByUid', 'createdAt', 'updatedAt']) &&
+        isReqString(data.email, 3, 200) &&
+        isReqString(data.displayName, 1, 120) &&
+        isOptString(data.get('department', null), 120) &&
+        data.assignedSubjectIds is list &&
+        data.assignedSubjectIds.size() <= 20 &&
+        (data.assignedSubjectIds.size() == 0 || data.assignedSubjectIds[0] is string) &&
+        data.status in ['INVITED', 'ACTIVE', 'INACTIVE'] &&
+        isOptString(data.get('claimedByUid', null), 128) &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['serialNo', 'name', 'section', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['serialNo', 'usn', 'name', 'section', 'quota', 'contact', 'status', 'sourceNote', 'createdAt', 'updatedAt']) &&
+        data.serialNo is number && data.serialNo >= 1 && data.serialNo <= 1000 &&
+        isOptString(data.get('usn', null), 32) &&
+        isReqString(data.name, 1, 160) &&
+        data.section in ['D1', 'D2'] &&
+        isOptString(data.get('quota', null), 40) &&
+        isOptString(data.get('contact', null), 30) &&
+        data.status in ['ACTIVE', 'INACTIVE', 'ARCHIVED'] &&
+        isOptString(data.get('sourceNote', null), 200) &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidSubject(data) {
+      return data.keys().hasAll(['id', 'code', 'name', 'semester', 'academicYear', 'credits', 'type', 'cos', 'assessments', 'psos', 'weights', 'thresholds', 'configVersion', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'code', 'name', 'semester', 'academicYear', 'credits', 'type', 'studentGroup',
+          'assignedTeacherUid', 'assignedTeacherEmail', 'assignedTeacherName',
+          'cos', 'assessments', 'psos', 'coPoMatrix', 'coPsoMatrix', 'weights', 'thresholds',
+          'configWarnings', 'mappingApproved', 'configVersion',
+          'marksStatus', 'coStatus', 'poStatus', 'psoStatus', 'lastCalculatedAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isReqString(data.code, 2, 24) &&
+        isReqString(data.name, 2, 180) &&
+        isReqString(data.semester, 1, 20) &&
+        isReqString(data.academicYear, 4, 24) &&
+        data.credits is number && data.credits >= 0 && data.credits <= 20 &&
+        data.type in ['THEORY', 'INTEGRATED', 'LAB', 'PROJECT'] &&
+        isOptString(data.get('studentGroup', null), 40) &&
+        isOptString(data.get('assignedTeacherUid', null), 128) &&
+        isOptString(data.get('assignedTeacherEmail', null), 200) &&
+        isOptString(data.get('assignedTeacherName', null), 120) &&
+        data.cos is list && data.cos.size() <= 12 &&
+        (data.cos.size() == 0 || data.cos[0] is map) &&
+        data.assessments is list && data.assessments.size() <= 16 &&
+        (data.assessments.size() == 0 || data.assessments[0] is map) &&
+        data.psos is list && data.psos.size() <= 8 &&
+        (data.psos.size() == 0 || data.psos[0] is map) &&
+        data.weights is map &&
+        data.thresholds is map &&
+        data.configVersion is number && data.configVersion >= 1 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidQuestionPaper(data) {
+      return data.keys().hasAll(['assessmentId', 'assessmentName', 'questions', 'updatedAt']) &&
+        data.keys().hasOnly(['assessmentId', 'assessmentName', 'questions', 'updatedByUid', 'updatedByName', 'updatedAt']) &&
+        isValidId(data.assessmentId) &&
+        isReqString(data.assessmentName, 1, 120) &&
+        data.questions is list && data.questions.size() <= 60 &&
+        (data.questions.size() == 0 || data.questions[0] is map) &&
+        isOptString(data.get('updatedByUid', null), 128) &&
+        isOptString(data.get('updatedByName', null), 120) &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidStudentMark(data) {
+      return data.keys().hasAll(['studentId', 'assessmentId', 'status', 'updatedAt']) &&
+        data.keys().hasOnly(['studentId', 'assessmentId', 'status', 'rawTotal', 'scaledTotal', 'questionMarks', 'rubricScores', 'updatedByUid', 'updatedByName', 'updatedAt']) &&
+        isValidId(data.studentId) &&
+        isValidId(data.assessmentId) &&
+        data.status in ['NOT_ENTERED', 'ENTERED', 'ABSENT'] &&
+        (data.get('rawTotal', null) == null || (data.rawTotal is number && data.rawTotal >= 0 && data.rawTotal <= 1000)) &&
+        (data.get('scaledTotal', null) == null || (data.scaledTotal is number && data.scaledTotal >= 0 && data.scaledTotal <= 1000)) &&
+        (data.get('questionMarks', null) == null || data.questionMarks is map) &&
+        (data.get('rubricScores', null) == null || data.rubricScores is map) &&
+        isOptString(data.get('updatedByUid', null), 128) &&
+        isOptString(data.get('updatedByName', null), 120) &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidAttainmentSnapshot(data) {
+      return data.keys().hasAll(['subjectId', 'configVersion', 'calculatedAt']) &&
+        data.keys().hasOnly(['subjectId', 'configVersion', 'questionResults', 'coResults', 'finalCoResults', 'poResults', 'psoResults', 'calculatedByUid', 'calculatedByName', 'calculatedAt']) &&
+        isValidId(data.subjectId) &&
+        data.configVersion is number && data.configVersion >= 1 &&
+        isOptString(data.get('calculatedByUid', null), 128) &&
+        isOptString(data.get('calculatedByName', null), 120) &&
+        data.calculatedAt is string && data.calculatedAt.size() <= 64;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorUid', 'actorEmail', 'actorName', 'action', 'entityType', 'entityId', 'details', 'createdAt']) &&
+        data.keys().hasOnly(['actorUid', 'actorEmail', 'actorName', 'action', 'entityType', 'entityId', 'subjectId', 'studentId', 'details', 'previousSummary', 'newSummary', 'createdAt']) &&
+        isValidId(data.actorUid) &&
+        data.actorUid == request.auth.uid &&
+        isReqString(data.actorEmail, 3, 200) &&
+        isReqString(data.actorName, 1, 120) &&
+        isReqString(data.action, 1, 80) &&
+        isReqString(data.entityType, 1, 60) &&
+        isReqString(data.entityId, 1, 128) &&
+        isOptString(data.get('subjectId', null), 64) &&
+        isOptString(data.get('studentId', null), 64) &&
+        isReqString(data.details, 1, 1000) &&
+        isOptString(data.get('previousSummary', null), 1000) &&
+        isOptString(data.get('newSummary', null), 1000) &&
+        data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
+    function isValidSystemSettings(data) {
+      return data.keys().hasAll(['collegeName', 'department', 'academicYear', 'updatedAt']) &&
+        data.keys().hasOnly(['collegeName', 'department', 'academicYear', 'semesterLabel', 'defaultThresholds', 'updatedByUid', 'updatedAt']) &&
+        isReqString(data.collegeName, 2, 160) &&
+        isReqString(data.department, 2, 160) &&
+        isReqString(data.academicYear, 2, 40) &&
+        isOptString(data.get('semesterLabel', null), 40) &&
+        (data.get('defaultThresholds', null) == null || data.defaultThresholds is map) &&
+        isOptString(data.get('updatedByUid', null), 128) &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    // --- Connection test doc ---
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // --- Users (PII Protected) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isVerified() && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isVerified() && isValidUser(incoming()) && (
+        isAdmin() ||
+        (
+          request.auth.uid == userId &&
+          incoming().uid == request.auth.uid &&
+          incoming().email == request.auth.token.email &&
+          incoming().role == 'ADMIN' &&
+          isBootstrappedAdmin()
+        ) ||
+        (
+          request.auth.uid == userId &&
+          incoming().uid == request.auth.uid &&
+          incoming().email == request.auth.token.email &&
+          incoming().role == 'TEACHER' &&
+          incoming().status == 'ACTIVE' &&
+          incoming().get('inviteId', null) != null &&
+          hasValidTeacherInvite(incoming().inviteId) &&
+          incoming().assignedSubjectIds == get(/databases/$(database)/documents/teacherInvites/$(incoming().inviteId)).data.assignedSubjectIds
+        )
+      );
+      allow update: if isValidId(userId) && isVerified() && isValidUser(incoming()) && (
+        isAdmin() ||
+        (
+          request.auth.uid == userId &&
+          incoming().uid == existing().uid &&
+          incoming().email == existing().email &&
+          incoming().role == existing().role &&
+          incoming().status == existing().status &&
+          incoming().assignedSubjectIds == existing().assignedSubjectIds &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'department', 'updatedAt'])
+        )
+      );
+      allow delete: if false;
+    }
+
+    // --- Admin Markers ---
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && isVerified() && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isVerified() && isValidAdminMarker(incoming()) && (
+        isAdmin() ||
+        (isBootstrappedAdmin() && request.auth.uid == userId && incoming().uid == request.auth.uid)
+      );
+      allow update, delete: if false;
+    }
+
+    // --- Teacher Invites ---
+    match /teacherInvites/{inviteId} {
+      allow get: if isValidId(inviteId) && isVerified() && (
+        isAdmin() ||
+        existing().email == request.auth.token.email
+      );
+      allow list: if isAdmin() || (isVerified() && resource.data.email == request.auth.token.email);
+      allow create: if isValidId(inviteId) && isAdmin() && isValidTeacherInvite(incoming());
+      allow update: if isValidId(inviteId) && isVerified() && isValidTeacherInvite(incoming()) && (
+        isAdmin() ||
+        (
+          existing().email == request.auth.token.email &&
+          incoming().email == existing().email &&
+          incoming().assignedSubjectIds == existing().assignedSubjectIds &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().claimedByUid == request.auth.uid &&
+          incoming().status == 'ACTIVE' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['claimedByUid', 'status', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(inviteId) && isAdmin();
+    }
+
+    // --- Master Students ---
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && (isAdmin() || isActiveUser());
+      allow list: if isAdmin() || isActiveUser();
+      allow create: if isValidId(studentId) && isAdmin() && isValidStudent(incoming());
+      allow update: if isValidId(studentId) && isAdmin() && isValidStudent(incoming()) &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if false;
+    }
+
+    // --- Subjects & Subcollections ---
+    match /subjects/{subjectId} {
+      allow get: if isValidId(subjectId) && (isAdmin() || isSubjectAssignedTeacher(subjectId));
+      allow list: if isAdmin() || (
+        isVerified() && (
+          resource.data.assignedTeacherUid == request.auth.uid ||
+          resource.data.assignedTeacherEmail == request.auth.token.email
+        )
+      );
+      allow create: if isValidId(subjectId) && isAdmin() && isValidSubject(incoming());
+      allow update: if isValidId(subjectId) && isVerified() && isValidSubject(incoming()) && (
+        isAdmin() ||
+        (
+          isSubjectAssignedTeacher(subjectId) &&
+          incoming().id == existing().id &&
+          incoming().code == existing().code &&
+          incoming().assignedTeacherUid == existing().assignedTeacherUid &&
+          incoming().assignedTeacherEmail == existing().assignedTeacherEmail &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'cos', 'assessments', 'coPoMatrix', 'coPsoMatrix', 'thresholds',
+            'configWarnings', 'mappingApproved', 'configVersion',
+            'marksStatus', 'coStatus', 'poStatus', 'psoStatus', 'lastCalculatedAt', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if false;
+
+      match /questionPapers/{assessmentId} {
+        allow get: if isValidId(subjectId) && isValidId(assessmentId) && (isAdmin() || isSubjectAssignedTeacher(subjectId));
+        allow list: if isValidId(subjectId) && (isAdmin() || isSubjectAssignedTeacher(subjectId));
+        allow create, update: if isValidId(subjectId) && isValidId(assessmentId) && isValidQuestionPaper(incoming()) &&
+          (isAdmin() || isSubjectAssignedTeacher(subjectId));
+        allow delete: if isValidId(subjectId) && isValidId(assessmentId) && isAdmin();
+      }
+
+      match /marks/{markDocId} {
+        allow get: if isValidId(subjectId) && isValidId(markDocId) && (isAdmin() || isSubjectAssignedTeacher(subjectId));
+        allow list: if isValidId(subjectId) && (isAdmin() || isSubjectAssignedTeacher(subjectId));
+        allow create, update: if isValidId(subjectId) && isValidId(markDocId) && isValidStudentMark(incoming()) &&
+          (isAdmin() || isSubjectAssignedTeacher(subjectId));
+        allow delete: if false;
+      }
+
+      match /attainment/{docId} {
+        allow get: if isValidId(subjectId) && isValidId(docId) && (isAdmin() || isSubjectAssignedTeacher(subjectId));
+        allow list: if isValidId(subjectId) && (isAdmin() || isSubjectAssignedTeacher(subjectId));
+        allow create, update: if isValidId(subjectId) && isValidId(docId) && isValidAttainmentSnapshot(incoming()) &&
+          (isAdmin() || isSubjectAssignedTeacher(subjectId));
+        allow delete: if false;
+      }
+    }
+
+    // --- Immutable Audit Logs ---
+    match /auditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(logId) && isVerified() && isValidAuditLog(incoming()) && (isAdmin() || isActiveUser());
+      allow update, delete: if false;
+    }
+
+    // --- System Settings ---
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && (isAdmin() || isActiveUser());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(settingId) && isAdmin() && isValidSystemSettings(incoming());
+      allow delete: if false;
+    }
+  }
+}

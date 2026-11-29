@@ -1,0 +1,228 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated faculty or Admin-Class Teacher user record with role and assigned subject IDs.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["ADMIN", "TEACHER"] },
+        "department": { "type": "string", "maxLength": 120 },
+        "assignedSubjectIds": { "type": "array" },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid", "email", "displayName", "role", "assignedSubjectIds", "status", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Trusted admin role marker keyed by user UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "TeacherInvite": {
+      "title": "TeacherInvite",
+      "description": "Pre-authorized Subject Teacher account invitation and subject assignments created by Admin.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "department": { "type": "string", "maxLength": 120 },
+        "assignedSubjectIds": { "type": "array" },
+        "status": { "type": "string", "enum": ["INVITED", "ACTIVE", "INACTIVE"] },
+        "claimedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["email", "displayName", "assignedSubjectIds", "status", "createdAt", "updatedAt"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Shared master student record for D Section (D1/D2) with nullable USN, quota, and contact.",
+      "type": "object",
+      "properties": {
+        "serialNo": { "type": "number" },
+        "usn": { "type": "string", "maxLength": 32 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "section": { "type": "string", "enum": ["D1", "D2"] },
+        "quota": { "type": "string", "maxLength": 40 },
+        "contact": { "type": "string", "maxLength": 30 },
+        "status": { "type": "string", "enum": ["ACTIVE", "INACTIVE", "ARCHIVED"] },
+        "sourceNote": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["serialNo", "name", "section", "status", "createdAt", "updatedAt"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Independent subject configuration including COs, assessments, CO-PO/CO-PSO matrices, weights, thresholds, and versioning.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "semester": { "type": "string", "maxLength": 20 },
+        "academicYear": { "type": "string", "maxLength": 24 },
+        "credits": { "type": "number" },
+        "type": { "type": "string", "enum": ["THEORY", "INTEGRATED", "LAB", "PROJECT"] },
+        "studentGroup": { "type": "string", "maxLength": 40 },
+        "assignedTeacherUid": { "type": "string", "maxLength": 128 },
+        "assignedTeacherEmail": { "type": "string", "maxLength": 200 },
+        "assignedTeacherName": { "type": "string", "maxLength": 120 },
+        "cos": { "type": "array" },
+        "assessments": { "type": "array" },
+        "psos": { "type": "array" },
+        "coPoMatrix": { "type": "object" },
+        "coPsoMatrix": { "type": "object" },
+        "weights": { "type": "object" },
+        "thresholds": { "type": "object" },
+        "configWarnings": { "type": "array" },
+        "mappingApproved": { "type": "boolean" },
+        "configVersion": { "type": "number" },
+        "marksStatus": { "type": "string" },
+        "coStatus": { "type": "string" },
+        "poStatus": { "type": "string" },
+        "psoStatus": { "type": "string" },
+        "lastCalculatedAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "code", "name", "semester", "academicYear", "credits", "type", "cos", "assessments", "psos", "weights", "thresholds", "configVersion", "updatedAt"]
+    },
+    "QuestionPaper": {
+      "title": "QuestionPaper",
+      "description": "Question paper structure and question-to-CO allocations for an assessment.",
+      "type": "object",
+      "properties": {
+        "assessmentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assessmentName": { "type": "string", "maxLength": 120 },
+        "questions": { "type": "array" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["assessmentId", "assessmentName", "questions", "updatedAt"]
+    },
+    "StudentMark": {
+      "title": "StudentMark",
+      "description": "Student marks for a subject assessment, preserving NULL as NOT_ENTERED and raw vs scaled marks.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assessmentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["NOT_ENTERED", "ENTERED", "ABSENT"] },
+        "rawTotal": { "type": "number" },
+        "scaledTotal": { "type": "number" },
+        "questionMarks": { "type": "object" },
+        "rubricScores": { "type": "object" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["studentId", "assessmentId", "status", "updatedAt"]
+    },
+    "AttainmentSnapshot": {
+      "title": "AttainmentSnapshot",
+      "description": "Calculated CO, Final CO, PO, and PSO attainment results for a subject.",
+      "type": "object",
+      "properties": {
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "configVersion": { "type": "number" },
+        "questionResults": { "type": "array" },
+        "coResults": { "type": "array" },
+        "finalCoResults": { "type": "array" },
+        "poResults": { "type": "array" },
+        "psoResults": { "type": "array" },
+        "calculatedByUid": { "type": "string", "maxLength": 128 },
+        "calculatedByName": { "type": "string", "maxLength": 120 },
+        "calculatedAt": { "type": "string" }
+      },
+      "required": ["subjectId", "configVersion", "calculatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable audit record tracking mark, mapping, student, teacher, and configuration changes.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "action": { "type": "string", "maxLength": 80 },
+        "entityType": { "type": "string", "maxLength": 60 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 64 },
+        "studentId": { "type": "string", "maxLength": 64 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "previousSummary": { "type": "string", "maxLength": 1000 },
+        "newSummary": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["actorUid", "actorEmail", "actorName", "action", "entityType", "entityId", "details", "createdAt"]
+    },
+    "SystemSettings": {
+      "title": "SystemSettings",
+      "description": "Institutional settings for SEA College of Engineering and Technology.",
+      "type": "object",
+      "properties": {
+        "collegeName": { "type": "string", "maxLength": 160 },
+        "department": { "type": "string", "maxLength": 160 },
+        "academicYear": { "type": "string", "maxLength": 40 },
+        "semesterLabel": { "type": "string", "maxLength": 40 },
+        "defaultThresholds": { "type": "object" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["collegeName", "department", "academicYear", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles keyed by Firebase Auth UID."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Admin role markers keyed by Firebase Auth UID."
+    },
+    "/teacherInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/TeacherInvite" },
+      "description": "Pre-authorized teacher invitations keyed by normalized email key."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Master 60-student database for D Section (D1 and D2)."
+    },
+    "/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Independent subject configurations and attainment status."
+    },
+    "/subjects/{subjectId}/questionPapers/{assessmentId}": {
+      "schema": { "$ref": "#/entities/QuestionPaper" },
+      "description": "Assessment question papers and question-to-CO allocations."
+    },
+    "/subjects/{subjectId}/marks/{markDocId}": {
+      "schema": { "$ref": "#/entities/StudentMark" },
+      "description": "Student marks per assessment inside a subject."
+    },
+    "/subjects/{subjectId}/attainment/{docId}": {
+      "schema": { "$ref": "#/entities/AttainmentSnapshot" },
+      "description": "Computed CO/PO/PSO attainment snapshots."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only audit trail."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SystemSettings" },
+      "description": "System-wide academic configuration."
+    }
+  }
+}

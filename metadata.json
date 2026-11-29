@@ -1,0 +1,6 @@
+{
+  "name": "SEA College CO-PO-PSO Attainment System",
+  "description": "Outcome-Based Education (OBE) Academic Assessment and CO-PO-PSO Attainment Management System for SEA College of Engineering and Technology.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
