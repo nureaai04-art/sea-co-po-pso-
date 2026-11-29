@@ -62,10 +62,15 @@ export const SubjectWorkspace: React.FC<SubjectWorkspaceProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<SubjectTab>('overview');
   const isAdmin = user.role === 'ADMIN';
-  const canEdit = isAdmin || user.assignedSubjectIds.includes(subject.id);
+  const safeAssessments = Array.isArray(subject?.assessments) ? subject.assessments : [];
+  const safeQuestionPapers = Array.isArray(questionPapers) ? questionPapers : [];
+  const safeAssignedSubjectIds = Array.isArray(user?.assignedSubjectIds)
+    ? user.assignedSubjectIds
+    : [];
+  const canEdit = isAdmin || safeAssignedSubjectIds.includes(subject.id);
 
   const activeStudentsCount = useMemo(
-    () => students.filter((s) => s.status === 'ACTIVE').length,
+    () => (Array.isArray(students) ? students : []).filter((s) => s.status === 'ACTIVE').length,
     [students]
   );
 
@@ -73,7 +78,7 @@ export const SubjectWorkspace: React.FC<SubjectWorkspaceProps> = ({
     { id: 'overview', label: 'Overview' },
     { id: 'students', label: 'Student List' },
     { id: 'config', label: 'Setup & COs' },
-    ...subject.assessments.map((a) => ({
+    ...safeAssessments.map((a) => ({
       id: `asm_${a.id}` as SubjectTab,
       label: a.category === 'PROJECT' ? 'Project CIE' : a.category,
     })),
@@ -87,7 +92,7 @@ export const SubjectWorkspace: React.FC<SubjectWorkspaceProps> = ({
   ];
 
   const activeAsm = activeTab.startsWith('asm_')
-    ? subject.assessments.find((a) => `asm_${a.id}` === activeTab)
+    ? safeAssessments.find((a) => `asm_${a.id}` === activeTab)
     : undefined;
 
   return (
@@ -316,7 +321,7 @@ export const SubjectWorkspace: React.FC<SubjectWorkspaceProps> = ({
         <MarksEntrySheet
           subjectCode={subject.code}
           assessment={activeAsm}
-          questionPaper={questionPapers.find((q) => q.assessmentId === activeAsm.id)}
+          questionPaper={safeQuestionPapers.find((q) => q.assessmentId === activeAsm.id)}
           subjectCos={subject.cos}
           thresholds={subject.thresholds}
           students={students}

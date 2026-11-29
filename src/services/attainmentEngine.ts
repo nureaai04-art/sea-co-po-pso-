@@ -969,8 +969,8 @@ export function computeSubjectAttainment(
     (s, a) => s + a.enteredCount + a.absentCount,
     0
   );
-  const totalPendingRequired = assessmentStats
-    .filter((a) => activeAssessments.find((sa) => sa.id === a.assessmentId)?.isRequired)
+  const totalPendingRequired = (assessmentStats ?? [])
+    .filter((a) => (activeAssessments ?? []).find((sa) => sa.id === a.assessmentId)?.isRequired)
     .reduce((s, a) => s + a.pendingCount, 0);
 
   let marksStatus: WorkflowStatus = 'Not Started';

@@ -22,7 +22,9 @@ export const TeacherManagement: React.FC<TeacherManagementProps> = ({
   users,
   onSaveTeacher,
 }) => {
-  const teacherAccounts = users.filter((u) => u.role === 'TEACHER');
+  const safeSubjects = Array.isArray(subjects) ? subjects : [];
+  const safeUsers = Array.isArray(users) ? users : [];
+  const teacherAccounts = safeUsers.filter((u) => u?.role === 'TEACHER');
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingUid, setEditingUid] = useState<string | undefined>(undefined);
@@ -146,12 +148,12 @@ export const TeacherManagement: React.FC<TeacherManagementProps> = ({
                   </td>
                   <td className="py-3.5 px-4 font-mono text-slate-600">{t.email}</td>
                   <td className="py-3.5 px-4">
-                    {t.assignedSubjectIds.length === 0 ? (
+                    {(t.assignedSubjectIds ?? []).length === 0 ? (
                       <span className="text-slate-400">View-only (no assigned subject)</span>
                     ) : (
                       <div className="space-y-0.5">
-                        {t.assignedSubjectIds.map((sid) => {
-                          const sub = subjects.find((s) => s.id === sid);
+                        {(t.assignedSubjectIds ?? []).map((sid) => {
+                          const sub = safeSubjects.find((s) => s.id === sid);
                           return (
                             <div key={sid} className="text-slate-700">
                               <span className="font-mono font-semibold text-[#0F2952]">{sid}</span>

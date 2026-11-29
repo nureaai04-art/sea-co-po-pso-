@@ -33,24 +33,26 @@ export const ReportsPanel: React.FC<ReportsPanelProps> = ({
   isAdmin,
   preselectedSubjectId,
 }) => {
+  const safeSubjects = Array.isArray(subjects) ? subjects : [];
+  const safeStudents = Array.isArray(students) ? students : [];
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>(
-    preselectedSubjectId || subjects[0]?.id || ''
+    preselectedSubjectId || safeSubjects[0]?.id || ''
   );
   const [sectionFilter, setSectionFilter] = useState<'ALL' | 'Batch 1' | 'Batch 2'>('ALL');
   const [reportScope, setReportScope] = useState<'SUBJECT' | 'CONSOLIDATED'>(
     preselectedSubjectId ? 'SUBJECT' : isAdmin ? 'CONSOLIDATED' : 'SUBJECT'
   );
 
-  const selectedSubject = subjects.find((s) => s.id === selectedSubjectId) || subjects[0];
-  const selectedCalc = selectedSubject ? calculationsBySubject[selectedSubject.id] : undefined;
-  const selectedMarks = selectedSubject ? marksBySubject[selectedSubject.id] ?? [] : [];
+  const selectedSubject = safeSubjects.find((s) => s.id === selectedSubjectId) || safeSubjects[0];
+  const selectedCalc = selectedSubject ? calculationsBySubject?.[selectedSubject.id] : undefined;
+  const selectedMarks = selectedSubject ? marksBySubject?.[selectedSubject.id] ?? [] : [];
 
   const filteredStudents = useMemo(
     () =>
-      students.filter(
+      safeStudents.filter(
         (s) => s.status === 'ACTIVE' && (sectionFilter === 'ALL' || s.section === sectionFilter)
       ),
-    [students, sectionFilter]
+    [safeStudents, sectionFilter]
   );
 
   const handleSubjectExcel = () => {

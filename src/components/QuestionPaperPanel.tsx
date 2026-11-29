@@ -39,8 +39,10 @@ export const QuestionPaperPanel: React.FC<QuestionPaperPanelProps> = ({
   readOnly = false,
   onSaveQuestionPaper,
 }) => {
+  const safeAssessments = Array.isArray(subject?.assessments) ? subject.assessments : [];
+  const safeQuestionPapers = Array.isArray(questionPapers) ? questionPapers : [];
   const [selectedAsmId, setSelectedAsmId] = useState<string>(
-    subject.assessments[0]?.id ?? ''
+    safeAssessments[0]?.id ?? ''
   );
   const [questions, setQuestions] = useState<QuestionItem[]>([]);
   const [saving, setSaving] = useState(false);
@@ -52,7 +54,7 @@ export const QuestionPaperPanel: React.FC<QuestionPaperPanelProps> = ({
     [subject.poFramework]
   );
 
-  const selectedAsm: AssessmentComponent | undefined = subject.assessments.find(
+  const selectedAsm: AssessmentComponent | undefined = safeAssessments.find(
     (a) => a.id === selectedAsmId
   );
 
@@ -62,11 +64,11 @@ export const QuestionPaperPanel: React.FC<QuestionPaperPanelProps> = ({
   const maxGroupCount = isSeeChoice ? 10 : 4;
 
   useEffect(() => {
-    const qp = questionPapers.find((q) => q.assessmentId === selectedAsmId);
-    setQuestions(qp ? structuredClone(qp.questions) : []);
+    const qp = safeQuestionPapers.find((q) => q.assessmentId === selectedAsmId);
+    setQuestions(qp && Array.isArray(qp.questions) ? structuredClone(qp.questions) : []);
     setError(null);
     setSavedMsg(null);
-  }, [selectedAsmId, questionPapers]);
+  }, [selectedAsmId, safeQuestionPapers]);
 
   const previewQps = useMemo(() => {
     const list = questionPapers.filter((q) => q.assessmentId !== selectedAsmId);
@@ -468,8 +470,8 @@ export const QuestionPaperPanel: React.FC<QuestionPaperPanelProps> = ({
             <span className="text-[11px] font-semibold text-slate-600">
               Mapped CO &amp; Marks Split:
             </span>
-            {subject.cos.map((co) => {
-              const alloc = q.coAllocations.find((a) => a.coCode === co.code);
+            {(Array.isArray(subject?.cos) ? subject.cos : []).map((co) => {
+              const alloc = (q.coAllocations ?? []).find((a) => a.coCode === co.code);
               return (
                 <div
                   key={co.code}

@@ -45,8 +45,14 @@ export const MappingMatrixEditor: React.FC<MappingMatrixEditorProps> = ({
 
   const columns =
     mode === 'PO'
-      ? programOutcomes.map((p) => ({ code: p.code, title: p.title }))
-      : subject.psos.map((p) => ({ code: p.code, title: p.description }));
+      ? (Array.isArray(programOutcomes) ? programOutcomes : []).map((p) => ({
+          code: p.code,
+          title: p.title,
+        }))
+      : (Array.isArray(subject?.psos) ? subject.psos : []).map((p) => ({
+          code: p.code,
+          title: p.description,
+        }));
 
   const setCell = (coCode: string, targetCode: string, val: string) => {
     if (readOnly) return;
@@ -116,7 +122,8 @@ export const MappingMatrixEditor: React.FC<MappingMatrixEditorProps> = ({
     }
   };
 
-  const derivations = mode === 'PO' ? derived.poDerivations : derived.psoDerivations;
+  const rawDerivations = mode === 'PO' ? derived?.poDerivations : derived?.psoDerivations;
+  const derivations = Array.isArray(rawDerivations) ? rawDerivations : [];
 
   return (
     <div className="space-y-5">

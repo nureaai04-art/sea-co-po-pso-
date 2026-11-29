@@ -21,6 +21,7 @@ import {
   setAuthToken,
 } from './services/apiClient';
 import { computeSubjectAttainment } from './services/attainmentEngine';
+import { logError } from './services/logger';
 import {
   AttainmentCalculationResult,
   AuditLogEntry,
@@ -56,21 +57,26 @@ function AppShell() {
     setLoadingData(true);
     try {
       const data = await fetchBootstrapData();
-      setUserProfile(data.user);
+      const safeSubjects = Array.isArray(data.subjects) ? data.subjects : [];
+      const safeStudents = Array.isArray(data.students) ? data.students : [];
+      const safeAssigned = Array.isArray(data.user.assignedSubjectIds)
+        ? data.user.assignedSubjectIds
+        : [];
+
+      setUserProfile({ ...data.user, assignedSubjectIds: safeAssigned });
       setSettings(data.settings);
-      setStudents(data.students);
-      setSubjects(data.subjects);
-      setQuestionPapersBySubject(data.questionPapersBySubject);
-      setMarksBySubject(data.marksBySubject);
-      setTeachers(data.users);
-      setAuditLogs(data.auditLogs);
+      setStudents(safeStudents);
+      setSubjects(safeSubjects);
+      setQuestionPapersBySubject(data.questionPapersBySubject ?? {});
+      setMarksBySubject(data.marksBySubject ?? {});
+      setTeachers(Array.isArray(data.users) ? data.users : []);
+      setAuditLogs(Array.isArray(data.auditLogs) ? data.auditLogs : []);
 
       if (data.user.role === 'TEACHER') {
-        const defaultSub =
-          data.user.assignedSubjectIds[0] || data.subjects[0]?.id || null;
+        const defaultSub = safeAssigned[0] || safeSubjects[0]?.id || null;
         setActiveSubjectId((prev) => prev || defaultSub);
-      } else if (data.subjects.length > 0) {
-        setActiveSubjectId((prev) => prev || data.subjects[0].id);
+      } else if (safeSubjects.length > 0) {
+        setActiveSubjectId((prev) => prev || safeSubjects[0].id);
       }
     } finally {
       setLoadingData(false);
@@ -79,15 +85,21 @@ function AppShell() {
 
   const handleAuthenticated = async (profile: UserProfile) => {
     setAuthError(null);
-    setUserProfile(profile);
+    const safeAssigned = Array.isArray(profile.assignedSubjectIds)
+      ? profile.assignedSubjectIds
+      : [];
+    setUserProfile({ ...profile, assignedSubjectIds: safeAssigned });
     setActiveRoute('overview');
-    setActiveSubjectId(profile.assignedSubjectIds[0] || null);
+    setActiveSubjectId(safeAssigned[0] || null);
+    setLoadingData(true);
     try {
       await loadWorkspaceData();
     } catch (err) {
+      logError('Workspace', 'Failed to load workspace bootstrap data.', err);
       setAuthError(err instanceof Error ? err.message : 'Unable to load workspace data.');
       setUserProfile(null);
       setAuthToken(null);
+      setLoadingData(false);
     }
   };
 
@@ -107,26 +119,33 @@ function AppShell() {
   // Live deterministic calculations across all loaded subjects
   const calculationsBySubject = useMemo(() => {
     const out: Record<string, AttainmentCalculationResult> = {};
-    for (const sub of subjects) {
-      out[sub.id] = computeSubjectAttainment(
-        sub,
-        students,
-        questionPapersBySubject[sub.id] ?? [],
-        marksBySubject[sub.id] ?? []
-      );
+    const safeSubjects = Array.isArray(subjects) ? subjects : [];
+    const safeStudents = Array.isArray(students) ? students : [];
+    for (const sub of safeSubjects) {
+      if (!sub || !sub.id) continue;
+      try {
+        out[sub.id] = computeSubjectAttainment(
+          sub,
+          safeStudents,
+          questionPapersBySubject?.[sub.id] ?? [],
+          marksBySubject?.[sub.id] ?? []
+        );
+      } catch (err) {
+        logError('AttainmentEngine', `Failed attainment calculation for ${sub.id}.`, err);
+      }
     }
     return out;
   }, [subjects, students, questionPapersBySubject, marksBySubject]);
 
   const handleSaveStudent = async (student: Student, isNew: boolean) => {
     const res = await saveStudentApi(student, isNew);
-    setStudents(res.students);
-    setSubjects(res.subjects);
+    setStudents(Array.isArray(res.students) ? res.students : []);
+    setSubjects(Array.isArray(res.subjects) ? res.subjects : []);
   };
 
   const handleImportStudents = async (imported: Student[]) => {
     const res = await importStudentsApi(imported);
-    setStudents(res.students);
+    setStudents(Array.isArray(res.students) ? res.students : []);
   };
 
   const handleSaveTeacher = async (params: {
@@ -139,19 +158,19 @@ function AppShell() {
     status: 'ACTIVE' | 'INACTIVE';
   }) => {
     const res = await saveTeacherApi(params);
-    setTeachers(res.users);
-    setSubjects(res.subjects);
+    setTeachers(Array.isArray(res.users) ? res.users : []);
+    setSubjects(Array.isArray(res.subjects) ? res.subjects : []);
   };
 
   const handleSaveSubjectConfig = async (updated: SubjectConfig, summary: string) => {
     const res = await saveSubjectConfigApi(updated, summary);
-    setSubjects((prev) => prev.map((s) => (s.id === res.subject.id ? res.subject : s)));
+    setSubjects((prev) => (prev ?? []).map((s) => (s.id === res.subject.id ? res.subject : s)));
   };
 
   const handleSaveQuestionPaper = async (subjectId: string, qp: QuestionPaper) => {
     const res = await saveQuestionPaperApi(subjectId, qp);
     setQuestionPapersBySubject((prev) => ({ ...prev, [subjectId]: res.questionPapers }));
-    setSubjects((prev) => prev.map((s) => (s.id === res.subject.id ? res.subject : s)));
+    setSubjects((prev) => (prev ?? []).map((s) => (s.id === res.subject.id ? res.subject : s)));
   };
 
   const handleSaveMarks = async (
@@ -161,7 +180,7 @@ function AppShell() {
   ) => {
     const res = await saveMarksApi(subjectId, records, summaryDetail);
     setMarksBySubject((prev) => ({ ...prev, [subjectId]: res.marks }));
-    setSubjects((prev) => prev.map((s) => (s.id === res.subject.id ? res.subject : s)));
+    setSubjects((prev) => (prev ?? []).map((s) => (s.id === res.subject.id ? res.subject : s)));
   };
 
   const handleSaveSettings = async (next: Omit<SystemSettings, 'id'>) => {
@@ -175,13 +194,15 @@ function AppShell() {
     );
   }
 
-  const activeSubject = subjects.find((s) => s.id === activeSubjectId) || subjects[0] || null;
+  const safeSubjects = Array.isArray(subjects) ? subjects : [];
+  const activeSubject = safeSubjects.find((s) => s.id === activeSubjectId) || safeSubjects[0] || null;
+  const activeCalc = activeSubject ? calculationsBySubject[activeSubject.id] : undefined;
 
   return (
     <div className="min-h-screen bg-[#F4F7FB] flex">
       <Sidebar
         user={userProfile}
-        subjects={subjects}
+        subjects={safeSubjects}
         activeRoute={activeRoute}
         activeSubjectId={activeSubjectId}
         onNavigate={(route, subId) => {
@@ -236,7 +257,7 @@ function AppShell() {
                 <AdminDashboard
                   user={userProfile}
                   students={students}
-                  subjects={subjects}
+                  subjects={safeSubjects}
                   teachers={teachers}
                   onOpenSubject={(id) => {
                     setActiveSubjectId(id);
@@ -246,7 +267,7 @@ function AppShell() {
                 />
               )}
 
-              {activeRoute === 'subject' && activeSubject && (
+              {activeRoute === 'subject' && activeSubject && activeCalc && (
                 <SubjectWorkspace
                   subject={activeSubject}
                   user={userProfile}
@@ -254,7 +275,7 @@ function AppShell() {
                   students={students}
                   questionPapers={questionPapersBySubject[activeSubject.id] ?? []}
                   marks={marksBySubject[activeSubject.id] ?? []}
-                  calc={calculationsBySubject[activeSubject.id]}
+                  calc={activeCalc}
                   onSaveConfig={handleSaveSubjectConfig}
                   onSaveQuestionPaper={(qp) => handleSaveQuestionPaper(activeSubject.id, qp)}
                   onSaveMarks={(recs, detail) =>

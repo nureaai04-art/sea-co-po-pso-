@@ -707,7 +707,7 @@ export const MarksEntrySheet: React.FC<MarksEntrySheetProps> = ({
       const row = prev[studentId];
       if (!row) return prev;
 
-      const qItem = questions.find((item) => item.id === qId);
+      const qItem = (Array.isArray(questions) ? questions : []).find((item) => item.id === qId);
       const qGroup = qItem
         ? getQuestionMainGroup(qItem, isSeeChoice ? 10 : 4)
         : null;

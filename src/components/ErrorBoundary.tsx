@@ -1,5 +1,7 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { getFirebaseStatus } from '../services/firebase';
+import { logError } from '../services/logger';
 
 interface Props {
   children: ReactNode;
@@ -24,7 +26,12 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error('Uncaught application error:', error, errorInfo);
+    logError('ErrorBoundary', 'Uncaught application error intercepted.', error, {
+      componentStack: errorInfo.componentStack
+        ? errorInfo.componentStack.split('\n').slice(0, 8).join('\n')
+        : undefined,
+      firebase: getFirebaseStatus(),
+    });
   }
 
   private handleReset = () => {

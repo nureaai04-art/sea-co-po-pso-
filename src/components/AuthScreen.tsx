@@ -1,14 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   ArrowRight,
   BookOpen,
   CheckCircle2,
   GraduationCap,
+  RefreshCw,
   ShieldCheck,
   User,
 } from 'lucide-react';
 import { fetchLoginAccounts, loginWithAccount } from '../services/apiClient';
+import { logError } from '../services/logger';
 import { LoginAccountSummary, UserProfile } from '../types/academic';
 
 interface AuthScreenProps {
@@ -26,24 +28,36 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [signingUid, setSigningUid] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(externalError ?? null);
 
-  useEffect(() => {
-    let mounted = true;
+  const loadAccounts = useCallback(() => {
+    let active = true;
+    setLoadingAccounts(true);
     fetchLoginAccounts()
       .then((list) => {
-        if (mounted) setAccounts(list);
+        if (!active) return;
+        const safeList = Array.isArray(list) ? list : [];
+        setAccounts(safeList);
+        if (safeList.length === 0) {
+          setError('No active faculty accounts found. Retry or contact Admin.');
+        }
       })
       .catch((err) => {
-        if (mounted) {
+        logError('AuthScreen', 'Failed to load login accounts.', err);
+        if (active) {
+          setAccounts([]);
           setError(err instanceof Error ? err.message : 'Unable to load faculty directory.');
         }
       })
       .finally(() => {
-        if (mounted) setLoadingAccounts(false);
+        if (active) setLoadingAccounts(false);
       });
     return () => {
-      mounted = false;
+      active = false;
     };
   }, []);
+
+  useEffect(() => {
+    return loadAccounts();
+  }, [loadAccounts]);
 
   const handleDirectLogin = async (identifier: string, uid?: string) => {
     setError(null);
@@ -57,6 +71,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       const res = await loginWithAccount(trimmed);
       onAuthenticated(res.user);
     } catch (err) {
+      logError('AuthScreen', 'Sign-in attempt failed.', err);
       setError(err instanceof Error ? err.message : 'Sign-in failed.');
     } finally {
       setSigningUid(null);
@@ -68,8 +83,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     await handleDirectLogin(manualIdentifier);
   };
 
-  const adminAccount = accounts.find((a) => a.role === 'ADMIN');
-  const teacherAccounts = accounts.filter((a) => a.role === 'TEACHER');
+  const safeAccounts = Array.isArray(accounts) ? accounts : [];
+  const adminAccount = safeAccounts.find((a) => a?.role === 'ADMIN');
+  const teacherAccounts = safeAccounts.filter((a) => a?.role === 'TEACHER');
 
   return (
     <div className="min-h-screen bg-[#F4F7FB] flex items-center justify-center p-4 lg:p-8">
@@ -134,8 +150,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </div>
 
           {error && (
-            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 leading-relaxed">
-              {error}
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 leading-relaxed flex items-center justify-between gap-3">
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  loadAccounts();
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-red-200 text-red-700 font-semibold hover:bg-red-100/60 shrink-0 cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Retry
+              </button>
             </div>
           )}
 
@@ -178,8 +205,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                   {teacherAccounts.map((acc) => {
-                    const subjectCode = acc.assignedSubjectIds[0] || acc.username.toUpperCase();
-                    const subjectTitle = acc.displayName
+                    const assignedIds = Array.isArray(acc.assignedSubjectIds)
+                      ? acc.assignedSubjectIds
+                      : [];
+                    const subjectCode = assignedIds[0] || (acc.username || '').toUpperCase();
+                    const subjectTitle = (acc.displayName || subjectCode)
                       .replace(`${subjectCode} · `, '')
                       .replace(' Faculty', '');
                     const isSigning = signingUid === acc.uid;

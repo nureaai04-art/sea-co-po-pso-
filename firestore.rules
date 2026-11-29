@@ -71,8 +71,9 @@ service cloud.firestore {
     // --- Validation Blueprints ---
     function isValidUser(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'assignedSubjectIds', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'department', 'inviteId', 'assignedSubjectIds', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'username', 'email', 'displayName', 'role', 'department', 'inviteId', 'assignedSubjectIds', 'status', 'createdAt', 'updatedAt']) &&
         isValidId(data.uid) &&
+        isOptString(data.get('username', null), 64) &&
         isReqString(data.email, 3, 200) &&
         isReqString(data.displayName, 1, 120) &&
         data.role in ['ADMIN', 'TEACHER'] &&
@@ -115,7 +116,7 @@ service cloud.firestore {
         data.serialNo is number && data.serialNo >= 1 && data.serialNo <= 1000 &&
         isOptString(data.get('usn', null), 32) &&
         isReqString(data.name, 1, 160) &&
-        data.section in ['D1', 'D2'] &&
+        data.section in ['Batch 1', 'Batch 2', 'D1', 'D2'] &&
         isOptString(data.get('quota', null), 40) &&
         isOptString(data.get('contact', null), 30) &&
         data.status in ['ACTIVE', 'INACTIVE', 'ARCHIVED'] &&
@@ -127,9 +128,9 @@ service cloud.firestore {
     function isValidSubject(data) {
       return data.keys().hasAll(['id', 'code', 'name', 'semester', 'academicYear', 'credits', 'type', 'cos', 'assessments', 'psos', 'weights', 'thresholds', 'configVersion', 'updatedAt']) &&
         data.keys().hasOnly([
-          'id', 'code', 'name', 'semester', 'academicYear', 'credits', 'type', 'studentGroup',
-          'assignedTeacherUid', 'assignedTeacherEmail', 'assignedTeacherName',
-          'cos', 'assessments', 'psos', 'coPoMatrix', 'coPsoMatrix', 'weights', 'thresholds',
+          'id', 'code', 'name', 'semester', 'academicYear', 'credits', 'type', 'poFramework', 'studentGroup',
+          'assignedTeacherUid', 'assignedTeacherEmail', 'assignedTeacherName', 'autoMapFromQuestions',
+          'cos', 'assessments', 'psos', 'coPoMatrix', 'coPsoMatrix', 'indirectSurveyScores', 'weights', 'thresholds',
           'configWarnings', 'mappingApproved', 'configVersion',
           'marksStatus', 'coStatus', 'poStatus', 'psoStatus', 'lastCalculatedAt', 'updatedAt'
         ]) &&
@@ -140,16 +141,19 @@ service cloud.firestore {
         isReqString(data.academicYear, 4, 24) &&
         data.credits is number && data.credits >= 0 && data.credits <= 20 &&
         data.type in ['THEORY', 'INTEGRATED', 'LAB', 'PROJECT'] &&
+        isOptString(data.get('poFramework', null), 32) &&
         isOptString(data.get('studentGroup', null), 40) &&
         isOptString(data.get('assignedTeacherUid', null), 128) &&
         isOptString(data.get('assignedTeacherEmail', null), 200) &&
         isOptString(data.get('assignedTeacherName', null), 120) &&
+        (data.get('autoMapFromQuestions', null) == null || data.autoMapFromQuestions is bool) &&
         data.cos is list && data.cos.size() <= 12 &&
         (data.cos.size() == 0 || data.cos[0] is map) &&
         data.assessments is list && data.assessments.size() <= 16 &&
         (data.assessments.size() == 0 || data.assessments[0] is map) &&
         data.psos is list && data.psos.size() <= 8 &&
         (data.psos.size() == 0 || data.psos[0] is map) &&
+        (data.get('indirectSurveyScores', null) == null || data.indirectSurveyScores is map) &&
         data.weights is map &&
         data.thresholds is map &&
         data.configVersion is number && data.configVersion >= 1 &&
@@ -170,10 +174,12 @@ service cloud.firestore {
 
     function isValidStudentMark(data) {
       return data.keys().hasAll(['studentId', 'assessmentId', 'status', 'updatedAt']) &&
-        data.keys().hasOnly(['studentId', 'assessmentId', 'status', 'rawTotal', 'scaledTotal', 'questionMarks', 'rubricScores', 'updatedByUid', 'updatedByName', 'updatedAt']) &&
+        data.keys().hasOnly(['studentId', 'assessmentId', 'status', 'chosenPair', 'seeModuleChoices', 'rawTotal', 'scaledTotal', 'questionMarks', 'rubricScores', 'updatedByUid', 'updatedByName', 'updatedAt']) &&
         isValidId(data.studentId) &&
         isValidId(data.assessmentId) &&
         data.status in ['NOT_ENTERED', 'ENTERED', 'ABSENT'] &&
+        isOptString(data.get('chosenPair', null), 16) &&
+        (data.get('seeModuleChoices', null) == null || data.seeModuleChoices is map) &&
         (data.get('rawTotal', null) == null || (data.rawTotal is number && data.rawTotal >= 0 && data.rawTotal <= 1000)) &&
         (data.get('scaledTotal', null) == null || (data.scaledTotal is number && data.scaledTotal >= 0 && data.scaledTotal <= 1000)) &&
         (data.get('questionMarks', null) == null || data.questionMarks is map) &&
@@ -331,8 +337,8 @@ service cloud.firestore {
           incoming().assignedTeacherUid == existing().assignedTeacherUid &&
           incoming().assignedTeacherEmail == existing().assignedTeacherEmail &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'cos', 'assessments', 'coPoMatrix', 'coPsoMatrix', 'thresholds',
-            'configWarnings', 'mappingApproved', 'configVersion',
+            'cos', 'assessments', 'poFramework', 'autoMapFromQuestions', 'coPoMatrix', 'coPsoMatrix',
+            'indirectSurveyScores', 'thresholds', 'configWarnings', 'mappingApproved', 'configVersion',
             'marksStatus', 'coStatus', 'poStatus', 'psoStatus', 'lastCalculatedAt', 'updatedAt'
           ])
         )
