@@ -1,12 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ExternalLink,
+  FileText,
   LayoutGrid,
   Plus,
   Save,
   Sparkles,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import {
   buildStandard100MarkSeeQuestions,
@@ -17,12 +20,15 @@ import {
 import {
   deriveCoPoPsoFromQuestions,
   getQuestionMainGroup,
+  isExcludedAssessment,
 } from '../services/attainmentEngine';
 import {
   AssessmentComponent,
   CoAllocation,
   QuestionItem,
   QuestionPaper,
+  StorageFileCategory,
+  StorageFileRecord,
   SubjectConfig,
 } from '../types/academic';
 
@@ -30,24 +36,45 @@ interface QuestionPaperPanelProps {
   subject: SubjectConfig;
   questionPapers: QuestionPaper[];
   readOnly?: boolean;
+  storageFiles?: StorageFileRecord[];
   onSaveQuestionPaper: (qp: QuestionPaper) => Promise<void>;
+  onUploadCloudFile?: (params: {
+    file: Blob | File;
+    fileName: string;
+    contentType: string;
+    category: StorageFileCategory;
+    subjectId?: string | null;
+    assessmentId?: string | null;
+  }) => Promise<StorageFileRecord>;
+  onDeleteCloudFile?: (record: StorageFileRecord) => Promise<void>;
 }
 
 export const QuestionPaperPanel: React.FC<QuestionPaperPanelProps> = ({
   subject,
   questionPapers,
   readOnly = false,
+  storageFiles = [],
   onSaveQuestionPaper,
+  onUploadCloudFile,
+  onDeleteCloudFile,
 }) => {
-  const safeAssessments = Array.isArray(subject?.assessments) ? subject.assessments : [];
+  const safeAssessments = useMemo(
+    () =>
+      (Array.isArray(subject?.assessments) ? subject.assessments : []).filter(
+        (a) => !isExcludedAssessment(a)
+      ),
+    [subject?.assessments]
+  );
   const safeQuestionPapers = Array.isArray(questionPapers) ? questionPapers : [];
   const [selectedAsmId, setSelectedAsmId] = useState<string>(
     safeAssessments[0]?.id ?? ''
   );
   const [questions, setQuestions] = useState<QuestionItem[]>([]);
   const [saving, setSaving] = useState(false);
+  const [uploadingFile, setUploadingFile] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const qpFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const poDefs = useMemo(
     () => getProgramOutcomes(subject.poFramework),
@@ -281,6 +308,55 @@ export const QuestionPaperPanel: React.FC<QuestionPaperPanelProps> = ({
       );
     } finally {
       setSaving(false);
+    }
+  };
+
+  const qpAttachments = useMemo(
+    () =>
+      (Array.isArray(storageFiles) ? storageFiles : []).filter(
+        (f) =>
+          f.category === 'QUESTION_PAPER' &&
+          f.subjectId === subject.id &&
+          (!f.assessmentId || f.assessmentId === selectedAsmId)
+      ),
+    [storageFiles, subject.id, selectedAsmId]
+  );
+
+  const handleUploadQpFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !onUploadCloudFile || !selectedAsm) return;
+    setError(null);
+    setSavedMsg(null);
+    setUploadingFile(true);
+    try {
+      const rec = await onUploadCloudFile({
+        file,
+        fileName: `${subject.code}_${selectedAsm.category}_${file.name}`,
+        contentType: file.type || 'application/pdf',
+        category: 'QUESTION_PAPER',
+        subjectId: subject.id,
+        assessmentId: selectedAsm.id,
+      });
+      setSavedMsg(`Uploaded reference document "${rec.name}" to Firebase Storage.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to upload question paper file.');
+    } finally {
+      setUploadingFile(false);
+      if (qpFileInputRef.current) qpFileInputRef.current.value = '';
+    }
+  };
+
+  const handleRemoveQpFile = async (rec: StorageFileRecord) => {
+    if (!onDeleteCloudFile || readOnly) return;
+    setError(null);
+    setUploadingFile(true);
+    try {
+      await onDeleteCloudFile(rec);
+      setSavedMsg(`Removed "${rec.name}" from Firebase Storage.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed deleting document.');
+    } finally {
+      setUploadingFile(false);
     }
   };
 
@@ -586,7 +662,7 @@ export const QuestionPaperPanel: React.FC<QuestionPaperPanelProps> = ({
             onChange={(e) => setSelectedAsmId(e.target.value)}
             className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold bg-white"
           >
-            {subject.assessments.map((asm) => (
+            {safeAssessments.map((asm) => (
               <option key={asm.id} value={asm.id}>
                 {asm.category} · {asm.name} (Max {asm.rawMax})
               </option>
@@ -624,6 +700,26 @@ export const QuestionPaperPanel: React.FC<QuestionPaperPanelProps> = ({
                   Add Question
                 </button>
               )}
+              {!readOnly && onUploadCloudFile && (
+                <>
+                  <input
+                    ref={qpFileInputRef}
+                    type="file"
+                    accept=".pdf,.png,.jpg,.jpeg,.doc,.docx"
+                    onChange={handleUploadQpFile}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadingFile}
+                    onClick={() => qpFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-teal-200 bg-teal-50 text-xs font-semibold text-teal-900 hover:bg-teal-100 cursor-pointer disabled:opacity-50"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    {uploadingFile ? 'Uploading...' : 'Upload QP PDF'}
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 disabled={saving}
@@ -648,6 +744,57 @@ export const QuestionPaperPanel: React.FC<QuestionPaperPanelProps> = ({
         <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-700 flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{savedMsg}</span>
+        </div>
+      )}
+
+      {qpAttachments.length > 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2.5">
+          <div className="text-xs font-bold text-slate-800 flex items-center gap-2">
+            <FileText className="w-4 h-4 text-teal-700" />
+            <span>
+              Stored Question Paper Documents ({qpAttachments.length})
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+            {qpAttachments.map((f) => (
+              <div
+                key={f.id}
+                className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-900 truncate">{f.name}</div>
+                  <div className="text-[11px] text-slate-500 font-mono">
+                    {(f.sizeBytes / 1024).toFixed(1)} KB · {f.uploadedByName}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {f.downloadUrl && !f.downloadUrl.startsWith('local://unavailable') && (
+                    <a
+                      href={f.downloadUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      download={f.name}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 font-semibold"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      Open
+                    </a>
+                  )}
+                  {!readOnly && onDeleteCloudFile && (
+                    <button
+                      type="button"
+                      disabled={uploadingFile}
+                      onClick={() => handleRemoveQpFile(f)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 cursor-pointer"
+                      title="Delete question paper document"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

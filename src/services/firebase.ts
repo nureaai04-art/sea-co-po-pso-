@@ -1,6 +1,7 @@
 import { FirebaseApp, getApp, getApps, initializeApp } from 'firebase/app';
 import { Auth, getAuth } from 'firebase/auth';
 import { doc, Firestore, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { FirebaseStorage, getStorage } from 'firebase/storage';
 import firebaseConfigJson from '../../firebase-applet-config.json';
 import { logError, logInfo, logWarn } from './logger';
 
@@ -40,6 +41,7 @@ const resolvedFirebaseConfig: AppletFirebaseConfig = {
 let firebaseApp: FirebaseApp | null = null;
 let firestoreDb: Firestore | null = null;
 let firebaseAuth: Auth | null = null;
+let firebaseStorage: FirebaseStorage | null = null;
 let initErrorMessage: string | null = null;
 let firestoreReachable: boolean | null = null;
 
@@ -58,25 +60,30 @@ try {
     ? getFirestore(firebaseApp, resolvedFirebaseConfig.firestoreDatabaseId)
     : getFirestore(firebaseApp);
   firebaseAuth = getAuth(firebaseApp);
+  firebaseStorage = getStorage(firebaseApp);
 } catch (err) {
   initErrorMessage = err instanceof Error ? err.message : String(err);
   logError('Firebase', 'Firebase client initialization failed.', err, {
     projectId: resolvedFirebaseConfig.projectId || 'missing',
     databaseId: resolvedFirebaseConfig.firestoreDatabaseId || 'missing',
+    storageBucket: resolvedFirebaseConfig.storageBucket || 'missing',
   });
 }
 
 export const app = firebaseApp;
 export const db = firestoreDb;
 export const auth = firebaseAuth;
+export const storage = firebaseStorage;
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'nureaai04@gmail.com';
 
 export interface FirebaseDiagnosticStatus {
   initialized: boolean;
+  storageInitialized: boolean;
   hasConfig: boolean;
   projectId: string;
   databaseId: string;
+  storageBucket: string;
   authDomain: string;
   firestoreReachable: boolean | null;
   initError: string | null;
@@ -85,9 +92,11 @@ export interface FirebaseDiagnosticStatus {
 export function getFirebaseStatus(): FirebaseDiagnosticStatus {
   return {
     initialized: Boolean(firebaseApp && firestoreDb && firebaseAuth),
+    storageInitialized: Boolean(firebaseStorage),
     hasConfig: hasRequiredConfig(resolvedFirebaseConfig),
     projectId: resolvedFirebaseConfig.projectId || 'unconfigured',
     databaseId: resolvedFirebaseConfig.firestoreDatabaseId || '(default)',
+    storageBucket: resolvedFirebaseConfig.storageBucket || 'unconfigured',
     authDomain: resolvedFirebaseConfig.authDomain || 'unconfigured',
     firestoreReachable,
     initError: initErrorMessage,

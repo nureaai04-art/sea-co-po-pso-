@@ -4,11 +4,19 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
-import { buildMasterStudentSeeds } from './src/data/masterStudents.ts';
+import {
+  buildAllStudentSeeds,
+  buildMasterStudentSeeds,
+  buildSem7StudentSeeds,
+  resolveStudentSemesterId,
+} from './src/data/masterStudents.ts';
 import {
   buildDefaultSubjects,
+  buildSem7Subjects,
   buildStandard100MarkSeeQuestions,
   DEFAULT_THRESHOLDS,
+  resolveSubjectSemesterId,
+  resolveUserSemesterId,
 } from './src/data/subjectTemplates.ts';
 import {
   computeSubjectAttainment,
@@ -20,6 +28,7 @@ import type {
   AuditLogEntry,
   LoginAccountSummary,
   QuestionPaper,
+  SemesterId,
   Student,
   StudentMarkRecord,
   SubjectConfig,
@@ -84,45 +93,76 @@ function verifyToken(token: string): { uid: string } | null {
   }
 }
 
-function createInitialDb(): DatabaseSchema {
-  const now = new Date().toISOString();
-  const students = buildMasterStudentSeeds(now);
-  const { subjects, questionPapersBySubject } = buildDefaultSubjects(now);
-
+function buildDefaultAccounts(subjects: SubjectConfig[], now: string): UserProfile[] {
   const accounts: UserProfile[] = [
     {
       uid: 'admin_class_teacher',
       username: 'admin',
       email: 'admin@seacet.edu.in',
-      displayName: 'Admin – Class Teacher',
+      displayName: 'Admin – Class Teacher (3rd Sem)',
       role: 'ADMIN',
+      semesterId: 'SEM3',
       department: 'Computer Science & Engineering',
       assignedSubjectIds: [],
       status: 'ACTIVE',
       createdAt: now,
       updatedAt: now,
     },
-    ...subjects.map((sub) => ({
-      uid: `teacher_${sub.id}`,
-      username: sub.code.toLowerCase(),
-      email: `${sub.code.toLowerCase()}@seacet.edu.in`,
-      displayName: `${sub.code} · ${sub.name} Faculty`,
-      role: 'TEACHER' as const,
-      department: 'Computer Science & Engineering',
-      assignedSubjectIds: [sub.id],
-      status: 'ACTIVE' as const,
+    {
+      uid: 'admin_sem7_class_teacher',
+      username: 'admin_sem7',
+      email: 'rajasekaran.k@seacet.edu.in',
+      displayName: 'Prof. Rajasekaran K · Class Teacher (7th Sem)',
+      role: 'ADMIN',
+      semesterId: 'SEM7',
+      department: 'Artificial Intelligence & Data Science',
+      assignedSubjectIds: [],
+      status: 'ACTIVE',
       createdAt: now,
       updatedAt: now,
-    })),
+    },
+    ...subjects.map((sub) => {
+      const semId = resolveSubjectSemesterId(sub);
+      const isSem7 = semId === 'SEM7';
+      return {
+        uid: `teacher_${sub.id}`,
+        username: sub.code.toLowerCase(),
+        email: sub.assignedTeacherEmail || `${sub.code.toLowerCase()}@seacet.edu.in`,
+        displayName:
+          isSem7 && sub.assignedTeacherName
+            ? `${sub.code} · ${sub.name} — ${sub.assignedTeacherName}`
+            : `${sub.code} · ${sub.name} Faculty`,
+        role: 'TEACHER' as const,
+        semesterId: semId,
+        department: isSem7
+          ? 'Artificial Intelligence & Data Science'
+          : 'Computer Science & Engineering',
+        assignedSubjectIds: [sub.id],
+        status: 'ACTIVE' as const,
+        createdAt: now,
+        updatedAt: now,
+      };
+    }),
   ];
 
-  // Sync subject assignedTeacher fields with accounts
+  return accounts;
+}
+
+function createInitialDb(): DatabaseSchema {
+  const now = new Date().toISOString();
+  const students = buildAllStudentSeeds(now);
+  const { subjects, questionPapersBySubject } = buildDefaultSubjects(now);
+  const accounts = buildDefaultAccounts(subjects, now);
+
+  // Sync subject assignedTeacher fields with accounts without clobbering real 7th-Sem faculty names
   for (const sub of subjects) {
     const acc = accounts.find((a) => a.assignedSubjectIds.includes(sub.id));
     if (acc) {
       sub.assignedTeacherUid = acc.uid;
       sub.assignedTeacherEmail = acc.email;
-      sub.assignedTeacherName = acc.displayName;
+      if (!sub.assignedTeacherName || sub.assignedTeacherName.endsWith('Faculty')) {
+        sub.assignedTeacherName = acc.displayName;
+      }
     }
   }
 
@@ -130,7 +170,7 @@ function createInitialDb(): DatabaseSchema {
     settings: {
       id: 'global',
       collegeName: 'SEA College of Engineering and Technology',
-      department: 'Computer Science & Engineering',
+      department: 'Computer Science & Engineering (AI&DS)',
       academicYear: '2026-27 (ODD)',
       semesterLabel: '3rd Semester · Section D (Batch 1 & Batch 2)',
       defaultThresholds: { ...DEFAULT_THRESHOLDS },
@@ -148,6 +188,8 @@ function createInitialDb(): DatabaseSchema {
 
 function migrateLegacyDb(db: DatabaseSchema): boolean {
   let changed = false;
+  const now = new Date().toISOString();
+
   if (db.settings?.semesterLabel?.includes('D1')) {
     db.settings.semesterLabel = db.settings.semesterLabel
       .replace(/D1/g, 'Batch 1')
@@ -158,14 +200,32 @@ function migrateLegacyDb(db: DatabaseSchema): boolean {
     (s) => s.name === 'A DEEPASHRI' || s.name === 'Y RITHEESH REDDY' || (!s.usn && db.students.length === 59)
   );
   if (hasLegacyRoster) {
-    db.students = buildMasterStudentSeeds(new Date().toISOString());
-    db.marksBySubject = Object.fromEntries(db.subjects.map((s) => [s.id, []]));
+    const existingSem7 = db.students.filter((s) => resolveStudentSemesterId(s) === 'SEM7');
+    db.students = [
+      ...buildMasterStudentSeeds(now),
+      ...(existingSem7.length > 0 ? existingSem7 : buildSem7StudentSeeds(now)),
+    ];
     for (const sub of db.subjects) {
-      recalculateSubjectInDb(db, sub.id);
+      if (resolveSubjectSemesterId(sub) === 'SEM3') {
+        db.marksBySubject[sub.id] = [];
+        recalculateSubjectInDb(db, sub.id);
+      }
     }
     changed = true;
   }
+
+  // Ensure 7th-Sem students are seeded alongside 3rd-Sem students without touching existing 3rd-Sem records
+  if (!db.students.some((s) => resolveStudentSemesterId(s) === 'SEM7')) {
+    db.students.push(...buildSem7StudentSeeds(now));
+    changed = true;
+  }
+
   for (const stu of db.students) {
+    const semId = resolveStudentSemesterId(stu);
+    if (stu.semesterId !== semId) {
+      stu.semesterId = semId;
+      changed = true;
+    }
     const norm = normalizeStudentSection(stu.section, stu.serialNo);
     if (stu.section !== norm) {
       stu.section = norm;
@@ -186,8 +246,114 @@ function migrateLegacyDb(db: DatabaseSchema): boolean {
       changed = true;
     }
   }
+  const beforeSubLen = db.subjects.length;
+  db.subjects = db.subjects.filter((s) => s.id !== '1BAIL307A' && s.code !== '1BAIL307A');
+  if (db.subjects.length !== beforeSubLen) {
+    changed = true;
+  }
+  const beforeAccLen = db.accounts.length;
+  db.accounts = db.accounts
+    .filter(
+      (a) =>
+        a.uid !== 'teacher_1BAIL307A' &&
+        a.username.toLowerCase() !== '1bail307a' &&
+        !(a.assignedSubjectIds.length === 1 && a.assignedSubjectIds[0] === '1BAIL307A')
+    )
+    .map((a) => {
+      if (a.assignedSubjectIds.includes('1BAIL307A')) {
+        changed = true;
+        return {
+          ...a,
+          assignedSubjectIds: a.assignedSubjectIds.filter((id) => id !== '1BAIL307A'),
+        };
+      }
+      return a;
+    });
+  if (db.accounts.length !== beforeAccLen) {
+    changed = true;
+  }
+  if ('1BAIL307A' in (db.questionPapersBySubject ?? {})) {
+    delete db.questionPapersBySubject['1BAIL307A'];
+    changed = true;
+  }
+  if ('1BAIL307A' in (db.marksBySubject ?? {})) {
+    delete db.marksBySubject['1BAIL307A'];
+    changed = true;
+  }
+  // Ensure 7th-Sem subjects & question papers are present
+  const sem7Seed = buildSem7Subjects(now);
+  for (const s7 of sem7Seed.subjects) {
+    if (!db.subjects.some((s) => s.id === s7.id)) {
+      db.subjects.push(s7);
+      db.questionPapersBySubject[s7.id] = sem7Seed.questionPapersBySubject[s7.id] ?? [];
+      if (!db.marksBySubject[s7.id]) {
+        db.marksBySubject[s7.id] = [];
+      }
+      changed = true;
+    }
+  }
+
+  // Ensure both Admin accounts and all subject teacher accounts exist with semesterId
+  if (!db.accounts.some((a) => a.uid === 'admin_sem7_class_teacher' || a.username.toLowerCase() === 'admin_sem7')) {
+    db.accounts.push({
+      uid: 'admin_sem7_class_teacher',
+      username: 'admin_sem7',
+      email: 'rajasekaran.k@seacet.edu.in',
+      displayName: 'Prof. Rajasekaran K · Class Teacher (7th Sem)',
+      role: 'ADMIN',
+      semesterId: 'SEM7',
+      department: 'Artificial Intelligence & Data Science',
+      assignedSubjectIds: [],
+      status: 'ACTIVE',
+      createdAt: now,
+      updatedAt: now,
+    });
+    changed = true;
+  }
+  for (const acc of db.accounts) {
+    const semId = resolveUserSemesterId(acc);
+    if (acc.semesterId !== semId) {
+      acc.semesterId = semId;
+      changed = true;
+    }
+    if (acc.uid === 'admin_class_teacher' && acc.displayName === 'Admin – Class Teacher') {
+      acc.displayName = 'Admin – Class Teacher (3rd Sem)';
+      changed = true;
+    }
+  }
+  for (const s7 of sem7Seed.subjects) {
+    const expectedUid = `teacher_${s7.id}`;
+    if (!db.accounts.some((a) => a.uid === expectedUid || a.assignedSubjectIds.includes(s7.id))) {
+      db.accounts.push({
+        uid: expectedUid,
+        username: s7.code.toLowerCase(),
+        email: s7.assignedTeacherEmail || `${s7.code.toLowerCase()}@seacet.edu.in`,
+        displayName: s7.assignedTeacherName
+          ? `${s7.code} · ${s7.name} — ${s7.assignedTeacherName}`
+          : `${s7.code} · ${s7.name} Faculty`,
+        role: 'TEACHER',
+        semesterId: 'SEM7',
+        department: 'Artificial Intelligence & Data Science',
+        assignedSubjectIds: [s7.id],
+        status: 'ACTIVE',
+        createdAt: now,
+        updatedAt: now,
+      });
+      changed = true;
+    }
+  }
+
   for (const sub of db.subjects) {
     let subDirty = false;
+    const semId = resolveSubjectSemesterId(sub);
+    if (sub.semesterId !== semId) {
+      sub.semesterId = semId;
+      subDirty = true;
+    }
+    if (sub.autoMapFromQuestions === undefined) {
+      sub.autoMapFromQuestions = true;
+      subDirty = true;
+    }
     if (sub.academicYear === '2025-26 (ODD)') {
       sub.academicYear = '2026-27 (ODD)';
       subDirty = true;
@@ -286,6 +452,7 @@ function sanitizeUser(acc: UserProfile): UserProfile {
     email: acc.email,
     displayName: acc.displayName,
     role: acc.role,
+    semesterId: resolveUserSemesterId(acc),
     department: acc.department ?? null,
     assignedSubjectIds: acc.assignedSubjectIds,
     status: acc.status,
@@ -326,16 +493,18 @@ function recalculateSubjectInDb(db: DatabaseSchema, subjectId: string): SubjectC
   const idx = db.subjects.findIndex((s) => s.id === subjectId);
   if (idx === -1) return null;
   const sub = db.subjects[idx];
+  const semId = resolveSubjectSemesterId(sub);
+  const semStudents = db.students.filter((stu) => resolveStudentSemesterId(stu) === semId);
   const qps = db.questionPapersBySubject[subjectId] ?? [];
   const marks = db.marksBySubject[subjectId] ?? [];
 
-  if (sub.autoMapFromQuestions) {
+  if (sub.autoMapFromQuestions !== false) {
     const derived = deriveCoPoPsoFromQuestions(sub, qps);
     sub.coPoMatrix = derived.coPoMatrix;
     sub.coPsoMatrix = derived.coPsoMatrix;
   }
 
-  const calc = computeSubjectAttainment(sub, db.students, qps, marks);
+  const calc = computeSubjectAttainment(sub, semStudents, qps, marks);
   sub.marksStatus = calc.marksStatus;
   sub.coStatus = calc.coStatus;
   sub.poStatus = calc.poStatus;
@@ -344,6 +513,39 @@ function recalculateSubjectInDb(db: DatabaseSchema, subjectId: string): SubjectC
   sub.updatedAt = new Date().toISOString();
   db.subjects[idx] = sub;
   return sub;
+}
+
+function getSemesterScopedWorkspace(db: DatabaseSchema, semId: SemesterId) {
+  const students = db.students
+    .filter((s) => resolveStudentSemesterId(s) === semId)
+    .sort((a, b) => a.serialNo - b.serialNo);
+  const subjects = db.subjects.filter((s) => resolveSubjectSemesterId(s) === semId);
+  const subjectIds = new Set(subjects.map((s) => s.id));
+  const questionPapersBySubject: Record<string, QuestionPaper[]> = {};
+  const marksBySubject: Record<string, StudentMarkRecord[]> = {};
+  for (const sid of subjectIds) {
+    questionPapersBySubject[sid] = db.questionPapersBySubject[sid] ?? [];
+    marksBySubject[sid] = db.marksBySubject[sid] ?? [];
+  }
+  const users = db.accounts.filter((a) => resolveUserSemesterId(a) === semId).map(sanitizeUser);
+  const settings: SystemSettings =
+    semId === 'SEM7'
+      ? {
+          ...db.settings,
+          department: 'Artificial Intelligence & Data Science',
+          semesterLabel: '7th Semester · AI&DS (Hall NB001 · Class Teacher: Prof. Rajasekaran K)',
+        }
+      : db.settings;
+
+  return {
+    settings,
+    students,
+    subjects,
+    questionPapersBySubject,
+    marksBySubject,
+    users,
+    subjectIds,
+  };
 }
 
 interface AuthedRequest extends Request {
@@ -387,6 +589,7 @@ async function startServer() {
         email: a.email,
         displayName: a.displayName,
         role: a.role,
+        semesterId: resolveUserSemesterId(a),
         assignedSubjectIds: a.assignedSubjectIds,
         status: a.status,
       }));
@@ -418,18 +621,25 @@ async function startServer() {
     res.json({ token, user: sanitizeUser(acc) });
   });
 
-  // --- Workspace Bootstrap (Viewable by Admin and All Teachers) ---
+  // --- Workspace Bootstrap (Scoped to User's Semester) ---
   app.get('/api/bootstrap', requireAuth, (req: AuthedRequest, res) => {
     const user = req.currentUser!;
+    const semId = resolveUserSemesterId(user);
+    const scoped = getSemesterScopedWorkspace(db, semId);
     res.json({
       user: sanitizeUser(user),
-      settings: db.settings,
-      students: db.students,
-      subjects: db.subjects,
-      questionPapersBySubject: db.questionPapersBySubject,
-      marksBySubject: db.marksBySubject,
-      users: user.role === 'ADMIN' ? db.accounts.map(sanitizeUser) : [],
-      auditLogs: user.role === 'ADMIN' ? db.auditLogs.slice(0, 200) : [],
+      settings: scoped.settings,
+      students: scoped.students,
+      subjects: scoped.subjects,
+      questionPapersBySubject: scoped.questionPapersBySubject,
+      marksBySubject: scoped.marksBySubject,
+      users: user.role === 'ADMIN' ? scoped.users : [],
+      auditLogs:
+        user.role === 'ADMIN'
+          ? db.auditLogs
+              .filter((l) => !l.subjectId || scoped.subjectIds.has(l.subjectId))
+              .slice(0, 200)
+          : [],
     });
   });
 
@@ -536,6 +746,9 @@ async function startServer() {
         : [...prevList, updatedQp];
 
       const subTarget = db.subjects.find((s) => s.id === subjectId);
+      if (subTarget) {
+        subTarget.autoMapFromQuestions = true;
+      }
       const asmTarget = subTarget?.assessments.find((a) => a.id === assessmentId);
       if (asmTarget) {
         const distinctCos = Array.from(
@@ -641,20 +854,29 @@ async function startServer() {
       return;
     }
 
+    const semId = resolveUserSemesterId(user);
     const { studentId } = req.params;
     const { student, isNew } = req.body as { student: Student; isNew: boolean };
     const now = new Date().toISOString();
+    const finalId =
+      isNew && semId === 'SEM7' && !studentId.startsWith('sem7_')
+        ? `sem7_${studentId}`
+        : studentId;
     const clean: Student = {
       ...student,
-      id: studentId,
+      id: finalId,
+      semesterId: semId,
       usn: student.usn?.trim() ? student.usn.trim().toUpperCase() : null,
       quota: student.quota?.trim() ? student.quota.trim() : null,
       contact: student.contact?.trim() ? student.contact.trim() : null,
+      sourceNote:
+        student.sourceNote?.trim() ||
+        (semId === 'SEM7' ? '7th Sem · Branch: AI&DS' : 'Branch: AI&DS'),
       createdAt: isNew ? now : student.createdAt || now,
       updatedAt: now,
     };
 
-    const idx = db.students.findIndex((s) => s.id === studentId);
+    const idx = db.students.findIndex((s) => s.id === finalId);
     if (idx === -1) {
       db.students.push(clean);
     } else {
@@ -663,7 +885,9 @@ async function startServer() {
     db.students.sort((a, b) => a.serialNo - b.serialNo);
 
     for (const s of db.subjects) {
-      recalculateSubjectInDb(db, s.id);
+      if (resolveSubjectSemesterId(s) === semId) {
+        recalculateSubjectInDb(db, s.id);
+      }
     }
 
     appendAudit(
@@ -671,13 +895,14 @@ async function startServer() {
       user,
       isNew ? 'CREATE_STUDENT' : 'UPDATE_STUDENT',
       'Student',
-      studentId,
+      finalId,
       `${isNew ? 'Added' : 'Updated'} #${clean.serialNo} ${clean.name} (${clean.status}).`,
       null,
-      studentId
+      finalId
     );
     saveDb(db);
-    res.json({ students: db.students, subjects: db.subjects });
+    const scoped = getSemesterScopedWorkspace(db, semId);
+    res.json({ students: scoped.students, subjects: scoped.subjects });
   });
 
   app.post('/api/students/import', requireAuth, (req: AuthedRequest, res) => {
@@ -686,6 +911,7 @@ async function startServer() {
       res.status(403).json({ error: 'Only Admin can import student lists.' });
       return;
     }
+    const semId = resolveUserSemesterId(user);
     const { students } = req.body as { students: Student[] };
     if (!Array.isArray(students)) {
       res.status(400).json({ error: 'Invalid students array.' });
@@ -694,8 +920,12 @@ async function startServer() {
     const map = new Map(db.students.map((s) => [s.id, s]));
     const now = new Date().toISOString();
     for (const s of students) {
-      map.set(s.id, {
+      const sid = semId === 'SEM7' && !s.id.startsWith('sem7_') ? `sem7_${s.id}` : s.id;
+      map.set(sid, {
         ...s,
+        id: sid,
+        semesterId: semId,
+        sourceNote: s.sourceNote || (semId === 'SEM7' ? '7th Sem · Branch: AI&DS' : 'Branch: AI&DS'),
         createdAt: s.createdAt || now,
         updatedAt: now,
       });
@@ -710,7 +940,8 @@ async function startServer() {
       `Imported/updated ${students.length} student record(s).`
     );
     saveDb(db);
-    res.json({ students: db.students });
+    const scoped = getSemesterScopedWorkspace(db, semId);
+    res.json({ students: scoped.students });
   });
 
   // --- Admin Teacher Assignment Management ---
@@ -738,6 +969,7 @@ async function startServer() {
       status: 'ACTIVE' | 'INACTIVE';
     };
 
+    const semId = resolveUserSemesterId(user);
     const normalizedEmail = email.trim().toLowerCase();
     const normUsername =
       (username || normalizedEmail.split('@')[0]).trim().toLowerCase();
@@ -756,6 +988,7 @@ async function startServer() {
         email: normalizedEmail,
         displayName: displayName.trim(),
         role: 'TEACHER',
+        semesterId: semId,
         department: department?.trim() || 'Computer Science & Engineering',
         assignedSubjectIds,
         status,
@@ -767,6 +1000,7 @@ async function startServer() {
       acc.username = normUsername;
       acc.email = normalizedEmail;
       acc.displayName = displayName.trim();
+      acc.semesterId = acc.semesterId ?? semId;
       acc.department = department?.trim() || acc.department;
       acc.assignedSubjectIds = assignedSubjectIds;
       acc.status = status;
@@ -798,9 +1032,10 @@ async function startServer() {
     );
     saveDb(db);
 
+    const scoped = getSemesterScopedWorkspace(db, semId);
     res.json({
-      users: db.accounts.map(sanitizeUser),
-      subjects: db.subjects,
+      users: scoped.users,
+      subjects: scoped.subjects,
     });
   });
 

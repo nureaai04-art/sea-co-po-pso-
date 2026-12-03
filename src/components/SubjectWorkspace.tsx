@@ -4,12 +4,15 @@ import { AlertTriangle, BookOpen, Clock, Eye, Lock, Users } from 'lucide-react';
 import {
   AttainmentCalculationResult,
   QuestionPaper,
+  StorageFileCategory,
+  StorageFileRecord,
   Student,
   StudentMarkRecord,
   SubjectConfig,
   SystemSettings,
   UserProfile,
 } from '../types/academic';
+import { isExcludedAssessment } from '../services/attainmentEngine';
 import { AttainmentViews } from './AttainmentViews';
 import { MappingMatrixEditor } from './MappingMatrixEditor';
 import { MarksEntrySheet } from './MarksEntrySheet';
@@ -39,11 +42,21 @@ interface SubjectWorkspaceProps {
   questionPapers: QuestionPaper[];
   marks: StudentMarkRecord[];
   calc: AttainmentCalculationResult;
+  storageFiles?: StorageFileRecord[];
   onSaveConfig: (updated: SubjectConfig, summary: string) => Promise<void>;
   onSaveQuestionPaper: (qp: QuestionPaper) => Promise<void>;
   onSaveMarks: (records: StudentMarkRecord[], summaryDetail: string) => Promise<void>;
   onSaveStudent: (student: Student, isNew: boolean) => Promise<void>;
   onImportStudents: (students: Student[]) => Promise<void>;
+  onUploadCloudFile?: (params: {
+    file: Blob | File;
+    fileName: string;
+    contentType: string;
+    category: StorageFileCategory;
+    subjectId?: string | null;
+    assessmentId?: string | null;
+  }) => Promise<StorageFileRecord>;
+  onDeleteCloudFile?: (record: StorageFileRecord) => Promise<void>;
 }
 
 export const SubjectWorkspace: React.FC<SubjectWorkspaceProps> = ({
@@ -54,15 +67,24 @@ export const SubjectWorkspace: React.FC<SubjectWorkspaceProps> = ({
   questionPapers,
   marks,
   calc,
+  storageFiles = [],
   onSaveConfig,
   onSaveQuestionPaper,
   onSaveMarks,
   onSaveStudent,
   onImportStudents,
+  onUploadCloudFile,
+  onDeleteCloudFile,
 }) => {
   const [activeTab, setActiveTab] = useState<SubjectTab>('overview');
   const isAdmin = user.role === 'ADMIN';
-  const safeAssessments = Array.isArray(subject?.assessments) ? subject.assessments : [];
+  const safeAssessments = useMemo(
+    () =>
+      (Array.isArray(subject?.assessments) ? subject.assessments : []).filter(
+        (a) => !isExcludedAssessment(a)
+      ),
+    [subject?.assessments]
+  );
   const safeQuestionPapers = Array.isArray(questionPapers) ? questionPapers : [];
   const safeAssignedSubjectIds = Array.isArray(user?.assignedSubjectIds)
     ? user.assignedSubjectIds
@@ -288,6 +310,25 @@ export const SubjectWorkspace: React.FC<SubjectWorkspaceProps> = ({
                   <span className="text-slate-500">PSO Attainment Status</span>
                   <span className="font-semibold text-slate-900">{calc.psoStatus}</span>
                 </div>
+                <div className="py-2.5 flex justify-between gap-2">
+                  <span className="text-slate-500">Calculation Gate</span>
+                  <span
+                    className={`font-semibold text-right ${
+                      calc.prerequisiteGate.isMet ? 'text-emerald-700' : 'text-amber-700'
+                    }`}
+                  >
+                    {calc.prerequisiteGate.isMet
+                      ? `Unlocked (${calc.prerequisiteGate.requiredLabels.join(' + ')})`
+                      : `Locked (Missing ${calc.prerequisiteGate.missingLabels.join(', ') || 'Marks'})`}
+                  </span>
+                </div>
+                <div className="py-2.5 flex justify-between">
+                  <span className="text-slate-500">Students Calculated</span>
+                  <span className="font-mono font-semibold text-slate-900">
+                    {calc.prerequisiteGate.eligibleStudentsCount} /{' '}
+                    {calc.prerequisiteGate.totalActiveStudents}
+                  </span>
+                </div>
                 <div className="py-2.5 flex justify-between">
                   <span className="text-slate-500">Final CO Formula</span>
                   <span className="font-mono text-slate-800">{calc.formulaUsed}</span>
@@ -338,7 +379,10 @@ export const SubjectWorkspace: React.FC<SubjectWorkspaceProps> = ({
           subject={subject}
           questionPapers={questionPapers}
           readOnly={!canEdit}
+          storageFiles={storageFiles}
           onSaveQuestionPaper={onSaveQuestionPaper}
+          onUploadCloudFile={onUploadCloudFile}
+          onDeleteCloudFile={onDeleteCloudFile}
         />
       )}
 
@@ -384,7 +428,11 @@ export const SubjectWorkspace: React.FC<SubjectWorkspaceProps> = ({
           calculationsBySubject={{ [subject.id]: calc }}
           marksBySubject={{ [subject.id]: marks }}
           isAdmin={false}
+          user={user}
           preselectedSubjectId={subject.id}
+          storageFiles={storageFiles}
+          onUploadCloudFile={onUploadCloudFile}
+          onDeleteCloudFile={onDeleteCloudFile}
         />
       )}
     </motion.div>

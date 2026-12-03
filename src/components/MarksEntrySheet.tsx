@@ -1620,20 +1620,26 @@ export const MarksEntrySheet: React.FC<MarksEntrySheetProps> = ({
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
         <div className="p-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
-              {(['ALL', 'Batch 1', 'Batch 2'] as const).map((sec) => (
-                <button
-                  key={sec}
-                  type="button"
-                  onClick={() => setSectionFilter(sec)}
-                  className={`px-3 py-1 text-xs font-semibold rounded-lg cursor-pointer ${
-                    sectionFilter === sec ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-                  }`}
-                >
-                  {sec === 'ALL' ? 'All (Batch 1 & Batch 2)' : sec}
-                </button>
-              ))}
-            </div>
+            {students.some((s) => s.section === 'Batch 2') ? (
+              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+                {(['ALL', 'Batch 1', 'Batch 2'] as const).map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => setSectionFilter(sec)}
+                    className={`px-3 py-1 text-xs font-semibold rounded-lg cursor-pointer ${
+                      sectionFilter === sec ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                    }`}
+                  >
+                    {sec === 'ALL' ? 'All (Batch 1 & Batch 2)' : sec}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <span className="px-3 py-1 text-xs font-semibold rounded-xl bg-slate-100 text-slate-700">
+                All Students ({students.filter((s) => s.status === 'ACTIVE').length})
+              </span>
+            )}
 
             {isIaChoice && entryMode === 'QUESTION_WISE' && !readOnly && (
               <select

@@ -35,6 +35,7 @@
       "type": "object",
       "properties": {
         "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "username": { "type": "string", "maxLength": 64 },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "department": { "type": "string", "maxLength": 120 },
         "assignedSubjectIds": { "type": "array" },
@@ -181,12 +182,31 @@
         "collegeName": { "type": "string", "maxLength": 160 },
         "department": { "type": "string", "maxLength": 160 },
         "academicYear": { "type": "string", "maxLength": 40 },
-        "semesterLabel": { "type": "string", "maxLength": 40 },
+        "semesterLabel": { "type": "string", "maxLength": 120 },
         "defaultThresholds": { "type": "object" },
         "updatedByUid": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string" }
       },
       "required": ["collegeName", "department", "academicYear", "updatedAt"]
+    },
+    "StorageFile": {
+      "title": "StorageFile",
+      "description": "Metadata record referencing an exported report, backup, or assessment attachment stored in Firebase Cloud Storage.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "category": { "type": "string", "enum": ["REPORT_PDF", "REPORT_XLSX", "QUESTION_PAPER", "STUDENT_IMPORT", "BACKUP_JSON", "OTHER"] },
+        "subjectId": { "type": "string", "maxLength": 64 },
+        "assessmentId": { "type": "string", "maxLength": 64 },
+        "storagePath": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "downloadUrl": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "contentType": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "sizeBytes": { "type": "number" },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uploadedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["name", "category", "storagePath", "downloadUrl", "contentType", "sizeBytes", "uploadedByUid", "uploadedByName", "createdAt"]
     }
   },
   "firestore": {
@@ -229,6 +249,10 @@
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/SystemSettings" },
       "description": "System-wide academic configuration."
+    },
+    "/storageFiles/{fileId}": {
+      "schema": { "$ref": "#/entities/StorageFile" },
+      "description": "Metadata index of PDF reports, Excel workbooks, question paper attachments, and backups stored in Firebase Cloud Storage."
     }
   }
 }

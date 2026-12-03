@@ -2,15 +2,35 @@ import {
   AuditLogEntry,
   LoginAccountSummary,
   QuestionPaper,
+  StorageFileCategory,
+  StorageFileRecord,
   Student,
   StudentMarkRecord,
   SubjectConfig,
   SystemSettings,
   UserProfile,
 } from '../types/academic';
+import { auth } from './firebase';
+import {
+  deleteFirebaseStorageFile,
+  uploadFileToFirebaseStorage,
+} from './firebaseStorageService';
+import {
+  firestoreFetchBootstrapData,
+  firestoreImportStudents,
+  firestoreSaveMarks,
+  firestoreSaveQuestionPaper,
+  firestoreSaveSettings,
+  firestoreSaveStudent,
+  firestoreSaveSubjectConfig,
+  firestoreSaveTeacher,
+  signInWithGoogleFirebase,
+  signOutFirebase,
+} from './firestoreWorkspaceService';
 import { logError, logInfo, logWarn } from './logger';
 import {
   clearStaticSession,
+  staticDeleteStorageFile,
   staticFetchBootstrapData,
   staticFetchLoginAccounts,
   staticImportStudents,
@@ -18,24 +38,71 @@ import {
   staticSaveMarks,
   staticSaveQuestionPaper,
   staticSaveSettings,
+  staticSaveStorageFile,
   staticSaveStudent,
   staticSaveSubjectConfig,
   staticSaveTeacher,
 } from './staticWorkspaceService';
 
 let authToken: string | null = null;
+let activeFirebaseUser: UserProfile | null = null;
+let googleSignInInFlight = false;
 let backendAvailablePromise: Promise<boolean> | null = null;
 let loggedRuntimeMode = false;
 
 export function setAuthToken(token: string | null) {
   authToken = token;
   if (!token) {
+    activeFirebaseUser = null;
     clearStaticSession();
   }
 }
 
 export function getAuthToken(): string | null {
   return authToken;
+}
+
+export function setFirebaseSessionUser(user: UserProfile | null) {
+  activeFirebaseUser = user;
+  if (user) {
+    authToken = 'firebase_google_session';
+  } else if (authToken === 'firebase_google_session') {
+    authToken = null;
+  }
+}
+
+export function isFirebaseSessionActive(): boolean {
+  return Boolean(activeFirebaseUser && auth?.currentUser);
+}
+
+export function isGoogleSignInInProgress(): boolean {
+  return googleSignInInFlight;
+}
+
+export async function signInWithGoogleApi(): Promise<UserProfile> {
+  googleSignInInFlight = true;
+  try {
+    const user = await signInWithGoogleFirebase();
+    setFirebaseSessionUser(user);
+    logInfo('Auth', 'Signed in via Google Firebase Auth; Cloud Firestore & Storage active.', {
+      uid: user.uid,
+      role: user.role,
+    });
+    return user;
+  } finally {
+    googleSignInInFlight = false;
+  }
+}
+
+export async function signOutAll(): Promise<void> {
+  authToken = null;
+  activeFirebaseUser = null;
+  clearStaticSession();
+  await signOutFirebase().catch((err) => {
+    logWarn('Auth', 'Firebase signOut returned warning.', {
+      reason: err instanceof Error ? err.message : String(err),
+    });
+  });
 }
 
 class NonJsonResponseError extends Error {
@@ -59,7 +126,7 @@ async function detectApiBackend(): Promise<boolean> {
             loggedRuntimeMode = true;
             logInfo(
               'Runtime',
-              'Static hosting environment detected (no Express /api backend). Using browser workspace store + Firebase diagnostics.',
+              'Static hosting environment detected (no Express /api backend). Using browser workspace store + Firebase Cloud Services.',
               {
                 healthStatus: res.status,
                 contentType: contentType || 'none',
@@ -72,7 +139,12 @@ async function detectApiBackend(): Promise<boolean> {
         const ok = Boolean(json && json.ok === true);
         if (!loggedRuntimeMode) {
           loggedRuntimeMode = true;
-          logInfo('Runtime', ok ? 'Connected to Express /api backend.' : 'API health check returned false; using static workspace fallback.');
+          logInfo(
+            'Runtime',
+            ok
+              ? 'Connected to Express /api backend.'
+              : 'API health check returned false; using static workspace fallback.'
+          );
         }
         return ok;
       } catch (err) {
@@ -137,9 +209,13 @@ async function withStaticFallback<T>(
     return await remoteCall();
   } catch (err) {
     if (err instanceof NonJsonResponseError) {
-      logWarn('ApiClient', `Non-JSON response during ${operationName}; switching to static workspace store.`, {
-        operationName,
-      });
+      logWarn(
+        'ApiClient',
+        `Non-JSON response during ${operationName}; switching to static workspace store.`,
+        {
+          operationName,
+        }
+      );
       backendAvailablePromise = Promise.resolve(false);
       return staticCall();
     }
@@ -165,6 +241,7 @@ export async function fetchLoginAccounts(): Promise<LoginAccountSummary[]> {
 export async function loginWithAccount(
   identifier: string
 ): Promise<{ token: string; user: UserProfile }> {
+  activeFirebaseUser = null;
   return withStaticFallback(
     'loginWithAccount',
     async () => {
@@ -195,6 +272,7 @@ export interface BootstrapPayload {
   marksBySubject: Record<string, StudentMarkRecord[]>;
   users: UserProfile[];
   auditLogs: AuditLogEntry[];
+  storageFiles: StorageFileRecord[];
 }
 
 function normalizeBootstrapPayload(data: Partial<BootstrapPayload>): BootstrapPayload {
@@ -216,15 +294,18 @@ function normalizeBootstrapPayload(data: Partial<BootstrapPayload>): BootstrapPa
         ? data.questionPapersBySubject
         : {},
     marksBySubject:
-      data.marksBySubject && typeof data.marksBySubject === 'object'
-        ? data.marksBySubject
-        : {},
+      data.marksBySubject && typeof data.marksBySubject === 'object' ? data.marksBySubject : {},
     users: Array.isArray(data.users) ? data.users : [],
     auditLogs: Array.isArray(data.auditLogs) ? data.auditLogs : [],
+    storageFiles: Array.isArray(data.storageFiles) ? data.storageFiles : [],
   };
 }
 
 export async function fetchBootstrapData(): Promise<BootstrapPayload> {
+  if (isFirebaseSessionActive() && activeFirebaseUser) {
+    const raw = await firestoreFetchBootstrapData(activeFirebaseUser);
+    return normalizeBootstrapPayload(raw);
+  }
   const raw = await withStaticFallback(
     'fetchBootstrapData',
     () => apiFetch<BootstrapPayload>('/api/bootstrap'),
@@ -238,6 +319,9 @@ export async function saveMarksApi(
   records: StudentMarkRecord[],
   summaryDetail: string
 ): Promise<{ marks: StudentMarkRecord[]; subject: SubjectConfig }> {
+  if (isFirebaseSessionActive() && activeFirebaseUser) {
+    return firestoreSaveMarks(activeFirebaseUser, subjectId, records, summaryDetail);
+  }
   return withStaticFallback(
     'saveMarksApi',
     () =>
@@ -256,6 +340,9 @@ export async function saveQuestionPaperApi(
   subjectId: string,
   qp: QuestionPaper
 ): Promise<{ questionPapers: QuestionPaper[]; subject: SubjectConfig }> {
+  if (isFirebaseSessionActive() && activeFirebaseUser) {
+    return firestoreSaveQuestionPaper(activeFirebaseUser, subjectId, qp);
+  }
   return withStaticFallback(
     'saveQuestionPaperApi',
     () =>
@@ -276,16 +363,16 @@ export async function saveSubjectConfigApi(
   subject: SubjectConfig,
   summary: string
 ): Promise<{ subject: SubjectConfig }> {
+  if (isFirebaseSessionActive() && activeFirebaseUser) {
+    return firestoreSaveSubjectConfig(activeFirebaseUser, subject, summary);
+  }
   return withStaticFallback(
     'saveSubjectConfigApi',
     () =>
-      apiFetch<{ subject: SubjectConfig }>(
-        `/api/subjects/${encodeURIComponent(subject.id)}`,
-        {
-          method: 'PUT',
-          body: JSON.stringify({ subject, summary }),
-        }
-      ),
+      apiFetch<{ subject: SubjectConfig }>(`/api/subjects/${encodeURIComponent(subject.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ subject, summary }),
+      }),
     () => staticSaveSubjectConfig(subject, summary)
   );
 }
@@ -294,6 +381,9 @@ export async function saveStudentApi(
   student: Student,
   isNew: boolean
 ): Promise<{ students: Student[]; subjects: SubjectConfig[] }> {
+  if (isFirebaseSessionActive() && activeFirebaseUser) {
+    return firestoreSaveStudent(activeFirebaseUser, student, isNew);
+  }
   return withStaticFallback(
     'saveStudentApi',
     () =>
@@ -311,6 +401,9 @@ export async function saveStudentApi(
 export async function importStudentsApi(
   students: Student[]
 ): Promise<{ students: Student[] }> {
+  if (isFirebaseSessionActive() && activeFirebaseUser) {
+    return firestoreImportStudents(activeFirebaseUser, students);
+  }
   return withStaticFallback(
     'importStudentsApi',
     () =>
@@ -331,6 +424,9 @@ export async function saveTeacherApi(params: {
   assignedSubjectIds: string[];
   status: 'ACTIVE' | 'INACTIVE';
 }): Promise<{ users: UserProfile[]; subjects: SubjectConfig[] }> {
+  if (isFirebaseSessionActive() && activeFirebaseUser) {
+    return firestoreSaveTeacher(activeFirebaseUser, params);
+  }
   return withStaticFallback(
     'saveTeacherApi',
     () =>
@@ -345,6 +441,9 @@ export async function saveTeacherApi(params: {
 export async function saveSettingsApi(
   settings: Omit<SystemSettings, 'id'>
 ): Promise<{ settings: SystemSettings }> {
+  if (isFirebaseSessionActive() && activeFirebaseUser) {
+    return firestoreSaveSettings(activeFirebaseUser, settings);
+  }
   return withStaticFallback(
     'saveSettingsApi',
     () =>
@@ -353,5 +452,40 @@ export async function saveSettingsApi(
         body: JSON.stringify(settings),
       }),
     () => staticSaveSettings(settings)
+  );
+}
+
+export async function uploadCloudFileApi(params: {
+  file: Blob | File;
+  fileName: string;
+  contentType: string;
+  category: StorageFileCategory;
+  user: UserProfile;
+  subjectId?: string | null;
+  assessmentId?: string | null;
+}): Promise<StorageFileRecord> {
+  if (isFirebaseSessionActive() && activeFirebaseUser) {
+    return uploadFileToFirebaseStorage(params);
+  }
+  const hasBackend = await detectApiBackend();
+  if (!hasBackend) {
+    return staticSaveStorageFile(params);
+  }
+  throw new Error(
+    'Sign in with Google on the login screen to upload files to Firebase Cloud Storage.'
+  );
+}
+
+export async function deleteCloudFileApi(record: StorageFileRecord): Promise<void> {
+  if (isFirebaseSessionActive() && activeFirebaseUser) {
+    return deleteFirebaseStorageFile(record);
+  }
+  const hasBackend = await detectApiBackend();
+  if (!hasBackend) {
+    staticDeleteStorageFile(record);
+    return;
+  }
+  throw new Error(
+    'Sign in with Google on the login screen to delete files from Firebase Cloud Storage.'
   );
 }

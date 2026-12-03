@@ -1,8 +1,16 @@
-import { buildMasterStudentSeeds } from '../data/masterStudents';
+import {
+  buildAllStudentSeeds,
+  buildMasterStudentSeeds,
+  buildSem7StudentSeeds,
+  resolveStudentSemesterId,
+} from '../data/masterStudents';
 import {
   buildDefaultSubjects,
+  buildSem7Subjects,
   buildStandard100MarkSeeQuestions,
   DEFAULT_THRESHOLDS,
+  resolveSubjectSemesterId,
+  resolveUserSemesterId,
 } from '../data/subjectTemplates';
 import {
   computeSubjectAttainment,
@@ -15,6 +23,9 @@ import type {
   AuditLogEntry,
   LoginAccountSummary,
   QuestionPaper,
+  SemesterId,
+  StorageFileCategory,
+  StorageFileRecord,
   Student,
   StudentMarkRecord,
   SubjectConfig,
@@ -32,49 +43,79 @@ interface WorkspaceDbSchema {
   questionPapersBySubject: Record<string, QuestionPaper[]>;
   marksBySubject: Record<string, StudentMarkRecord[]>;
   auditLogs: AuditLogEntry[];
+  storageFiles: StorageFileRecord[];
 }
 
 let memoryFallbackDb: WorkspaceDbSchema | null = null;
 let activeStaticUid: string | null = null;
 
-function createInitialDb(): WorkspaceDbSchema {
-  const now = new Date().toISOString();
-  const students = buildMasterStudentSeeds(now);
-  const { subjects, questionPapersBySubject } = buildDefaultSubjects(now);
-
-  const accounts: UserProfile[] = [
+function buildDefaultAccounts(subjects: SubjectConfig[], now: string): UserProfile[] {
+  return [
     {
       uid: 'admin_class_teacher',
       username: 'admin',
       email: 'admin@seacet.edu.in',
-      displayName: 'Admin – Class Teacher',
+      displayName: 'Admin – Class Teacher (3rd Sem)',
       role: 'ADMIN',
+      semesterId: 'SEM3',
       department: 'Computer Science & Engineering',
       assignedSubjectIds: [],
       status: 'ACTIVE',
       createdAt: now,
       updatedAt: now,
     },
-    ...subjects.map((sub) => ({
-      uid: `teacher_${sub.id}`,
-      username: sub.code.toLowerCase(),
-      email: `${sub.code.toLowerCase()}@seacet.edu.in`,
-      displayName: `${sub.code} · ${sub.name} Faculty`,
-      role: 'TEACHER' as const,
-      department: 'Computer Science & Engineering',
-      assignedSubjectIds: [sub.id],
-      status: 'ACTIVE' as const,
+    {
+      uid: 'admin_sem7_class_teacher',
+      username: 'admin_sem7',
+      email: 'rajasekaran.k@seacet.edu.in',
+      displayName: 'Prof. Rajasekaran K · Class Teacher (7th Sem)',
+      role: 'ADMIN',
+      semesterId: 'SEM7',
+      department: 'Artificial Intelligence & Data Science',
+      assignedSubjectIds: [],
+      status: 'ACTIVE',
       createdAt: now,
       updatedAt: now,
-    })),
+    },
+    ...subjects.map((sub) => {
+      const semId = resolveSubjectSemesterId(sub);
+      const isSem7 = semId === 'SEM7';
+      return {
+        uid: `teacher_${sub.id}`,
+        username: sub.code.toLowerCase(),
+        email: sub.assignedTeacherEmail || `${sub.code.toLowerCase()}@seacet.edu.in`,
+        displayName:
+          isSem7 && sub.assignedTeacherName
+            ? `${sub.code} · ${sub.name} — ${sub.assignedTeacherName}`
+            : `${sub.code} · ${sub.name} Faculty`,
+        role: 'TEACHER' as const,
+        semesterId: semId,
+        department: isSem7
+          ? 'Artificial Intelligence & Data Science'
+          : 'Computer Science & Engineering',
+        assignedSubjectIds: [sub.id],
+        status: 'ACTIVE' as const,
+        createdAt: now,
+        updatedAt: now,
+      };
+    }),
   ];
+}
+
+function createInitialDb(): WorkspaceDbSchema {
+  const now = new Date().toISOString();
+  const students = buildAllStudentSeeds(now);
+  const { subjects, questionPapersBySubject } = buildDefaultSubjects(now);
+  const accounts = buildDefaultAccounts(subjects, now);
 
   for (const sub of subjects) {
     const acc = accounts.find((a) => (a.assignedSubjectIds ?? []).includes(sub.id));
     if (acc) {
       sub.assignedTeacherUid = acc.uid;
       sub.assignedTeacherEmail = acc.email;
-      sub.assignedTeacherName = acc.displayName;
+      if (!sub.assignedTeacherName || sub.assignedTeacherName.endsWith('Faculty')) {
+        sub.assignedTeacherName = acc.displayName;
+      }
     }
   }
 
@@ -82,7 +123,7 @@ function createInitialDb(): WorkspaceDbSchema {
     settings: {
       id: 'global',
       collegeName: 'SEA College of Engineering and Technology',
-      department: 'Computer Science & Engineering',
+      department: 'Computer Science & Engineering (AI&DS)',
       academicYear: '2026-27 (ODD)',
       semesterLabel: '3rd Semester · Section D (Batch 1 & Batch 2)',
       defaultThresholds: { ...DEFAULT_THRESHOLDS },
@@ -95,6 +136,7 @@ function createInitialDb(): WorkspaceDbSchema {
     questionPapersBySubject,
     marksBySubject: Object.fromEntries(subjects.map((s) => [s.id, []])),
     auditLogs: [],
+    storageFiles: [],
   };
 }
 
@@ -105,16 +147,20 @@ function recalculateSubjectInDb(
   const idx = (db.subjects ?? []).findIndex((s) => s.id === subjectId);
   if (idx === -1) return null;
   const sub = db.subjects[idx];
+  const semId = resolveSubjectSemesterId(sub);
+  const semStudents = (db.students ?? []).filter(
+    (stu) => resolveStudentSemesterId(stu) === semId
+  );
   const qps = db.questionPapersBySubject?.[subjectId] ?? [];
   const marks = db.marksBySubject?.[subjectId] ?? [];
 
-  if (sub.autoMapFromQuestions) {
+  if (sub.autoMapFromQuestions !== false) {
     const derived = deriveCoPoPsoFromQuestions(sub, qps);
     sub.coPoMatrix = derived.coPoMatrix;
     sub.coPsoMatrix = derived.coPsoMatrix;
   }
 
-  const calc = computeSubjectAttainment(sub, db.students ?? [], qps, marks);
+  const calc = computeSubjectAttainment(sub, semStudents, qps, marks);
   sub.marksStatus = calc.marksStatus;
   sub.coStatus = calc.coStatus;
   sub.poStatus = calc.poStatus;
@@ -127,6 +173,7 @@ function recalculateSubjectInDb(
 
 function migrateLegacyDb(db: WorkspaceDbSchema): boolean {
   let changed = false;
+  const now = new Date().toISOString();
 
   if (!Array.isArray(db.accounts) || db.accounts.length === 0) {
     const fresh = createInitialDb();
@@ -134,11 +181,11 @@ function migrateLegacyDb(db: WorkspaceDbSchema): boolean {
     changed = true;
   }
   if (!Array.isArray(db.students) || db.students.length === 0) {
-    db.students = buildMasterStudentSeeds(new Date().toISOString());
+    db.students = buildAllStudentSeeds(now);
     changed = true;
   }
   if (!Array.isArray(db.subjects) || db.subjects.length === 0) {
-    const fresh = buildDefaultSubjects(new Date().toISOString());
+    const fresh = buildDefaultSubjects(now);
     db.subjects = fresh.subjects;
     db.questionPapersBySubject = fresh.questionPapersBySubject;
     changed = true;
@@ -153,6 +200,10 @@ function migrateLegacyDb(db: WorkspaceDbSchema): boolean {
   }
   if (!Array.isArray(db.auditLogs)) {
     db.auditLogs = [];
+    changed = true;
+  }
+  if (!Array.isArray(db.storageFiles)) {
+    db.storageFiles = [];
     changed = true;
   }
 
@@ -170,15 +221,31 @@ function migrateLegacyDb(db: WorkspaceDbSchema): boolean {
       (!s.usn && db.students.length === 59)
   );
   if (hasLegacyRoster) {
-    db.students = buildMasterStudentSeeds(new Date().toISOString());
-    db.marksBySubject = Object.fromEntries(db.subjects.map((s) => [s.id, []]));
+    const existingSem7 = db.students.filter((s) => resolveStudentSemesterId(s) === 'SEM7');
+    db.students = [
+      ...buildMasterStudentSeeds(now),
+      ...(existingSem7.length > 0 ? existingSem7 : buildSem7StudentSeeds(now)),
+    ];
     for (const sub of db.subjects) {
-      recalculateSubjectInDb(db, sub.id);
+      if (resolveSubjectSemesterId(sub) === 'SEM3') {
+        db.marksBySubject[sub.id] = [];
+        recalculateSubjectInDb(db, sub.id);
+      }
     }
     changed = true;
   }
 
+  if (!db.students.some((s) => resolveStudentSemesterId(s) === 'SEM7')) {
+    db.students.push(...buildSem7StudentSeeds(now));
+    changed = true;
+  }
+
   for (const stu of db.students) {
+    const semId = resolveStudentSemesterId(stu);
+    if (stu.semesterId !== semId) {
+      stu.semesterId = semId;
+      changed = true;
+    }
     const norm = normalizeStudentSection(stu.section, stu.serialNo);
     if (stu.section !== norm) {
       stu.section = norm;
@@ -201,8 +268,114 @@ function migrateLegacyDb(db: WorkspaceDbSchema): boolean {
     }
   }
 
+  const beforeSubLen = db.subjects.length;
+  db.subjects = db.subjects.filter((s) => s.id !== '1BAIL307A' && s.code !== '1BAIL307A');
+  if (db.subjects.length !== beforeSubLen) {
+    changed = true;
+  }
+  const beforeAccLen = db.accounts.length;
+  db.accounts = db.accounts
+    .filter(
+      (a) =>
+        a.uid !== 'teacher_1BAIL307A' &&
+        a.username.toLowerCase() !== '1bail307a' &&
+        !((a.assignedSubjectIds ?? []).length === 1 && a.assignedSubjectIds[0] === '1BAIL307A')
+    )
+    .map((a) => {
+      if ((a.assignedSubjectIds ?? []).includes('1BAIL307A')) {
+        changed = true;
+        return {
+          ...a,
+          assignedSubjectIds: a.assignedSubjectIds.filter((id) => id !== '1BAIL307A'),
+        };
+      }
+      return a;
+    });
+  if (db.accounts.length !== beforeAccLen) {
+    changed = true;
+  }
+  if ('1BAIL307A' in db.questionPapersBySubject) {
+    delete db.questionPapersBySubject['1BAIL307A'];
+    changed = true;
+  }
+  if ('1BAIL307A' in db.marksBySubject) {
+    delete db.marksBySubject['1BAIL307A'];
+    changed = true;
+  }
+
+  // Ensure 7th-Sem subjects, question papers, and accounts exist without erasing 3rd-Sem marks
+  const sem7Seed = buildSem7Subjects(now);
+  for (const s7 of sem7Seed.subjects) {
+    if (!db.subjects.some((s) => s.id === s7.id)) {
+      db.subjects.push(s7);
+      db.questionPapersBySubject[s7.id] = sem7Seed.questionPapersBySubject[s7.id] ?? [];
+      if (!db.marksBySubject[s7.id]) {
+        db.marksBySubject[s7.id] = [];
+      }
+      changed = true;
+    }
+  }
+
+  if (!db.accounts.some((a) => a.uid === 'admin_sem7_class_teacher' || a.username.toLowerCase() === 'admin_sem7')) {
+    db.accounts.push({
+      uid: 'admin_sem7_class_teacher',
+      username: 'admin_sem7',
+      email: 'rajasekaran.k@seacet.edu.in',
+      displayName: 'Prof. Rajasekaran K · Class Teacher (7th Sem)',
+      role: 'ADMIN',
+      semesterId: 'SEM7',
+      department: 'Artificial Intelligence & Data Science',
+      assignedSubjectIds: [],
+      status: 'ACTIVE',
+      createdAt: now,
+      updatedAt: now,
+    });
+    changed = true;
+  }
+  for (const acc of db.accounts) {
+    const semId = resolveUserSemesterId(acc);
+    if (acc.semesterId !== semId) {
+      acc.semesterId = semId;
+      changed = true;
+    }
+    if (acc.uid === 'admin_class_teacher' && acc.displayName === 'Admin – Class Teacher') {
+      acc.displayName = 'Admin – Class Teacher (3rd Sem)';
+      changed = true;
+    }
+  }
+  for (const s7 of sem7Seed.subjects) {
+    const expectedUid = `teacher_${s7.id}`;
+    if (!db.accounts.some((a) => a.uid === expectedUid || (a.assignedSubjectIds ?? []).includes(s7.id))) {
+      db.accounts.push({
+        uid: expectedUid,
+        username: s7.code.toLowerCase(),
+        email: s7.assignedTeacherEmail || `${s7.code.toLowerCase()}@seacet.edu.in`,
+        displayName: s7.assignedTeacherName
+          ? `${s7.code} · ${s7.name} — ${s7.assignedTeacherName}`
+          : `${s7.code} · ${s7.name} Faculty`,
+        role: 'TEACHER',
+        semesterId: 'SEM7',
+        department: 'Artificial Intelligence & Data Science',
+        assignedSubjectIds: [s7.id],
+        status: 'ACTIVE',
+        createdAt: now,
+        updatedAt: now,
+      });
+      changed = true;
+    }
+  }
+
   for (const sub of db.subjects) {
     let subDirty = false;
+    const semId = resolveSubjectSemesterId(sub);
+    if (sub.semesterId !== semId) {
+      sub.semesterId = semId;
+      subDirty = true;
+    }
+    if (sub.autoMapFromQuestions === undefined) {
+      sub.autoMapFromQuestions = true;
+      subDirty = true;
+    }
     if (sub.academicYear === '2025-26 (ODD)') {
       sub.academicYear = '2026-27 (ODD)';
       subDirty = true;
@@ -318,11 +491,47 @@ function sanitizeUser(acc: UserProfile): UserProfile {
     email: acc.email,
     displayName: acc.displayName,
     role: acc.role,
+    semesterId: resolveUserSemesterId(acc),
     department: acc.department ?? null,
     assignedSubjectIds: Array.isArray(acc.assignedSubjectIds) ? acc.assignedSubjectIds : [],
     status: acc.status,
     createdAt: acc.createdAt,
     updatedAt: acc.updatedAt,
+  };
+}
+
+function getSemesterScopedWorkspace(db: WorkspaceDbSchema, semId: SemesterId) {
+  const students = (db.students ?? [])
+    .filter((s) => resolveStudentSemesterId(s) === semId)
+    .sort((a, b) => a.serialNo - b.serialNo);
+  const subjects = (db.subjects ?? []).filter((s) => resolveSubjectSemesterId(s) === semId);
+  const subjectIds = new Set(subjects.map((s) => s.id));
+  const questionPapersBySubject: Record<string, QuestionPaper[]> = {};
+  const marksBySubject: Record<string, StudentMarkRecord[]> = {};
+  for (const sid of subjectIds) {
+    questionPapersBySubject[sid] = db.questionPapersBySubject?.[sid] ?? [];
+    marksBySubject[sid] = db.marksBySubject?.[sid] ?? [];
+  }
+  const users = (db.accounts ?? [])
+    .filter((a) => resolveUserSemesterId(a) === semId)
+    .map(sanitizeUser);
+  const settings: SystemSettings =
+    semId === 'SEM7'
+      ? {
+          ...db.settings,
+          department: 'Artificial Intelligence & Data Science',
+          semesterLabel: '7th Semester · AI&DS (Hall NB001 · Class Teacher: Prof. Rajasekaran K)',
+        }
+      : db.settings;
+
+  return {
+    settings,
+    students,
+    subjects,
+    questionPapersBySubject,
+    marksBySubject,
+    users,
+    subjectIds,
   };
 }
 
@@ -379,6 +588,7 @@ export function staticFetchLoginAccounts(): LoginAccountSummary[] {
       email: a.email,
       displayName: a.displayName,
       role: a.role,
+      semesterId: resolveUserSemesterId(a),
       assignedSubjectIds: Array.isArray(a.assignedSubjectIds) ? a.assignedSubjectIds : [],
       status: a.status,
     }));
@@ -413,15 +623,23 @@ export function staticLoginWithAccount(identifier: string): {
 export function staticFetchBootstrapData() {
   const db = loadStaticDb();
   const user = requireActiveStaticUser(db);
+  const semId = resolveUserSemesterId(user);
+  const scoped = getSemesterScopedWorkspace(db, semId);
   return {
     user: sanitizeUser(user),
-    settings: db.settings,
-    students: db.students ?? [],
-    subjects: db.subjects ?? [],
-    questionPapersBySubject: db.questionPapersBySubject ?? {},
-    marksBySubject: db.marksBySubject ?? {},
-    users: user.role === 'ADMIN' ? (db.accounts ?? []).map(sanitizeUser) : [],
-    auditLogs: user.role === 'ADMIN' ? (db.auditLogs ?? []).slice(0, 200) : [],
+    settings: scoped.settings,
+    students: scoped.students,
+    subjects: scoped.subjects,
+    questionPapersBySubject: scoped.questionPapersBySubject,
+    marksBySubject: scoped.marksBySubject,
+    users: user.role === 'ADMIN' ? scoped.users : [],
+    auditLogs:
+      user.role === 'ADMIN'
+        ? (db.auditLogs ?? [])
+            .filter((l) => !l.subjectId || scoped.subjectIds.has(l.subjectId))
+            .slice(0, 200)
+        : [],
+    storageFiles: db.storageFiles ?? [],
   };
 }
 
@@ -505,6 +723,9 @@ export function staticSaveQuestionPaper(
     : [...prevList, updatedQp];
 
   const subTarget = (db.subjects ?? []).find((s) => s.id === subjectId);
+  if (subTarget) {
+    subTarget.autoMapFromQuestions = true;
+  }
   const asmTarget = subTarget?.assessments.find((a) => a.id === qp.assessmentId);
   if (asmTarget) {
     const distinctCos = Array.from(
@@ -609,17 +830,27 @@ export function staticSaveStudent(
     throw new Error('Only Admin – Class Teacher can edit student records.');
   }
 
+  const semId = resolveUserSemesterId(user);
   const now = new Date().toISOString();
+  const finalId =
+    isNew && semId === 'SEM7' && !student.id.startsWith('sem7_')
+      ? `sem7_${student.id}`
+      : student.id;
   const clean: Student = {
     ...student,
+    id: finalId,
+    semesterId: semId,
     usn: student.usn?.trim() ? student.usn.trim().toUpperCase() : null,
     quota: student.quota?.trim() ? student.quota.trim() : null,
     contact: student.contact?.trim() ? student.contact.trim() : null,
+    sourceNote:
+      student.sourceNote?.trim() ||
+      (semId === 'SEM7' ? '7th Sem · Branch: AI&DS' : 'Branch: AI&DS'),
     createdAt: isNew ? now : student.createdAt || now,
     updatedAt: now,
   };
 
-  const idx = db.students.findIndex((s) => s.id === student.id);
+  const idx = db.students.findIndex((s) => s.id === finalId);
   if (idx === -1) {
     db.students.push(clean);
   } else {
@@ -628,7 +859,9 @@ export function staticSaveStudent(
   db.students.sort((a, b) => a.serialNo - b.serialNo);
 
   for (const s of db.subjects) {
-    recalculateSubjectInDb(db, s.id);
+    if (resolveSubjectSemesterId(s) === semId) {
+      recalculateSubjectInDb(db, s.id);
+    }
   }
 
   appendAudit(
@@ -636,14 +869,15 @@ export function staticSaveStudent(
     user,
     isNew ? 'CREATE_STUDENT' : 'UPDATE_STUDENT',
     'Student',
-    student.id,
+    finalId,
     `${isNew ? 'Added' : 'Updated'} #${clean.serialNo} ${clean.name} (${clean.status}).`,
     null,
-    student.id
+    finalId
   );
   saveStaticDb(db);
 
-  return { students: db.students, subjects: db.subjects };
+  const scoped = getSemesterScopedWorkspace(db, semId);
+  return { students: scoped.students, subjects: scoped.subjects };
 }
 
 export function staticImportStudents(students: Student[]): { students: Student[] } {
@@ -653,11 +887,16 @@ export function staticImportStudents(students: Student[]): { students: Student[]
     throw new Error('Only Admin can import student lists.');
   }
 
+  const semId = resolveUserSemesterId(user);
   const map = new Map(db.students.map((s) => [s.id, s]));
   const now = new Date().toISOString();
   for (const s of students) {
-    map.set(s.id, {
+    const sid = semId === 'SEM7' && !s.id.startsWith('sem7_') ? `sem7_${s.id}` : s.id;
+    map.set(sid, {
       ...s,
+      id: sid,
+      semesterId: semId,
+      sourceNote: s.sourceNote || (semId === 'SEM7' ? '7th Sem · Branch: AI&DS' : 'Branch: AI&DS'),
       createdAt: s.createdAt || now,
       updatedAt: now,
     });
@@ -673,7 +912,8 @@ export function staticImportStudents(students: Student[]): { students: Student[]
   );
   saveStaticDb(db);
 
-  return { students: db.students };
+  const scoped = getSemesterScopedWorkspace(db, semId);
+  return { students: scoped.students };
 }
 
 export function staticSaveTeacher(params: {
@@ -691,6 +931,7 @@ export function staticSaveTeacher(params: {
     throw new Error('Only Admin can manage teacher accounts.');
   }
 
+  const semId = resolveUserSemesterId(user);
   const normalizedEmail = params.email.trim().toLowerCase();
   const normUsername =
     (params.username || normalizedEmail.split('@')[0]).trim().toLowerCase();
@@ -709,6 +950,7 @@ export function staticSaveTeacher(params: {
       email: normalizedEmail,
       displayName: params.displayName.trim(),
       role: 'TEACHER',
+      semesterId: semId,
       department: params.department?.trim() || 'Computer Science & Engineering',
       assignedSubjectIds: params.assignedSubjectIds,
       status: params.status,
@@ -720,6 +962,7 @@ export function staticSaveTeacher(params: {
     acc.username = normUsername;
     acc.email = normalizedEmail;
     acc.displayName = params.displayName.trim();
+    acc.semesterId = acc.semesterId ?? semId;
     acc.department = params.department?.trim() || acc.department;
     acc.assignedSubjectIds = params.assignedSubjectIds;
     acc.status = params.status;
@@ -750,9 +993,10 @@ export function staticSaveTeacher(params: {
   );
   saveStaticDb(db);
 
+  const scoped = getSemesterScopedWorkspace(db, semId);
   return {
-    users: db.accounts.map(sanitizeUser),
-    subjects: db.subjects,
+    users: scoped.users,
+    subjects: scoped.subjects,
   };
 }
 
@@ -780,4 +1024,90 @@ export function staticSaveSettings(
   );
   saveStaticDb(db);
   return { settings: db.settings };
+}
+
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (typeof FileReader === 'undefined') {
+      resolve('');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(reader.error || new Error('Unable to read file content.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+export async function staticSaveStorageFile(params: {
+  file: Blob | File;
+  fileName: string;
+  contentType: string;
+  category: StorageFileCategory;
+  subjectId?: string | null;
+  assessmentId?: string | null;
+}): Promise<StorageFileRecord> {
+  const db = loadStaticDb();
+  const user = requireActiveStaticUser(db);
+  const canUpload =
+    user.role === 'ADMIN' ||
+    (params.subjectId && (user.assignedSubjectIds ?? []).includes(params.subjectId));
+  if (!canUpload) {
+    throw new Error('Permission denied: only Admin or assigned Subject Teacher can archive files.');
+  }
+
+  let downloadUrl = '';
+  if (params.file.size <= 1.5 * 1024 * 1024) {
+    downloadUrl = await readBlobAsDataUrl(params.file);
+  }
+  const id = `file_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const record: StorageFileRecord = {
+    id,
+    name: params.fileName.trim().slice(0, 180) || id,
+    category: params.category,
+    subjectId: params.subjectId ?? null,
+    assessmentId: params.assessmentId ?? null,
+    storagePath: `local://${params.category}/${params.subjectId || 'institutional'}/${id}`,
+    downloadUrl: downloadUrl || 'local://unavailable-over-1.5mb',
+    contentType: params.contentType || 'application/octet-stream',
+    sizeBytes: params.file.size,
+    uploadedByUid: user.uid,
+    uploadedByName: user.displayName,
+    createdAt: new Date().toISOString(),
+  };
+
+  db.storageFiles = [record, ...(db.storageFiles ?? [])].slice(0, 200);
+  appendAudit(
+    db,
+    user,
+    'UPLOAD_ARCHIVE_FILE',
+    'StorageFile',
+    id,
+    `Archived ${record.name} (${record.category}).`,
+    record.subjectId
+  );
+  saveStaticDb(db);
+  return record;
+}
+
+export function staticDeleteStorageFile(record: StorageFileRecord): void {
+  const db = loadStaticDb();
+  const user = requireActiveStaticUser(db);
+  const canDelete =
+    user.role === 'ADMIN' ||
+    (record.subjectId && (user.assignedSubjectIds ?? []).includes(record.subjectId));
+  if (!canDelete) {
+    throw new Error('Permission denied: cannot delete archived file.');
+  }
+  db.storageFiles = (db.storageFiles ?? []).filter((f) => f.id !== record.id);
+  appendAudit(
+    db,
+    user,
+    'DELETE_ARCHIVE_FILE',
+    'StorageFile',
+    record.id,
+    `Deleted archived file ${record.name}.`,
+    record.subjectId
+  );
+  saveStaticDb(db);
 }

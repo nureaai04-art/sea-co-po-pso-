@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Plus, Save, Trash2 } from 'lucide-react';
+import { isExcludedAssessment } from '../services/attainmentEngine';
 import {
   AssessmentCategory,
   AssessmentComponent,
@@ -22,13 +23,19 @@ export const SubjectConfigPanel: React.FC<SubjectConfigPanelProps> = ({
   readOnly = false,
   onSaveConfig,
 }) => {
-  const [draft, setDraft] = useState<SubjectConfig>(() => structuredClone(subject));
+  const sanitizeSubjectDraft = (src: SubjectConfig): SubjectConfig => {
+    const cloned = structuredClone(src);
+    cloned.assessments = (cloned.assessments ?? []).filter((a) => !isExcludedAssessment(a));
+    return cloned;
+  };
+
+  const [draft, setDraft] = useState<SubjectConfig>(() => sanitizeSubjectDraft(subject));
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setDraft(structuredClone(subject));
+    setDraft(sanitizeSubjectDraft(subject));
     setMessage(null);
     setError(null);
   }, [subject]);
@@ -63,8 +70,8 @@ export const SubjectConfigPanel: React.FC<SubjectConfigPanelProps> = ({
     const id = `comp_${Date.now().toString(36)}`;
     const newComp: AssessmentComponent = {
       id,
-      name: 'New Assessment / CCA Component',
-      category: 'CCA',
+      name: 'New Assessment / Lab Component',
+      category: 'LAB',
       rawMax: 25,
       scaledMax: 25,
       isRequired: true,
@@ -146,7 +153,7 @@ export const SubjectConfigPanel: React.FC<SubjectConfigPanelProps> = ({
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
             Config Version v{subject.configVersion} · Independent per-subject CO count, assessment
-            scaling, weights, and attainment thresholds (IA3 excluded).
+            scaling, weights, and attainment thresholds (IA3 &amp; CCA excluded).
           </p>
         </div>
         {!readOnly && (
@@ -344,7 +351,6 @@ export const SubjectConfigPanel: React.FC<SubjectConfigPanelProps> = ({
                     >
                       <option value="IA1">IA1</option>
                       <option value="IA2">IA2</option>
-                      <option value="CCA">CCA</option>
                       <option value="LAB">LAB</option>
                       <option value="PROJECT">PROJECT</option>
                       <option value="SEE">SEE</option>
@@ -798,7 +804,7 @@ export const SubjectConfigPanel: React.FC<SubjectConfigPanelProps> = ({
             <strong>VTU 2025 &amp; NBA GAPC v4.0 Null Policy:</strong> Blank/NULL marks, absent
             students (AB), and unchosen optional questions are strictly excluded from both
             numerator and denominator. Only explicit numeric <span className="font-mono">0</span>{' '}
-            counts as attempted zero. IA3 is excluded completely.
+            counts as attempted zero. IA3 and CCA are excluded completely.
           </div>
         </div>
       </div>

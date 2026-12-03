@@ -2,6 +2,7 @@ import { getProgramOutcomes } from '../data/subjectTemplates.ts';
 import type {
   AssessmentCategory,
   AssessmentComponent,
+  AssessmentGateInfo,
   AttainmentCalculationResult,
   CoAttainmentResult,
   MappingLevel,
@@ -14,6 +15,8 @@ import type {
   SeeModuleChoices,
   SeeModuleNumber,
   Student,
+  StudentAttainmentResult,
+  StudentCoScore,
   StudentMarkRecord,
   StudentSection,
   SubjectConfig,
@@ -54,13 +57,12 @@ export function isExcludedAssessment(
   const cat = String(asm.category ?? '').trim().toUpperCase();
   const id = String(asm.id ?? '').trim().toUpperCase();
   const name = String(asm.name ?? '').trim().toUpperCase();
-  return cat === 'IA3' || id === 'IA3' || /^IA\s*3\b/.test(name);
+  return cat === 'IA3' || id === 'IA3' || /^IA\s*3\b/.test(name) || cat === 'CCA';
 }
 
 const INTERNAL_CATEGORIES = new Set<AssessmentCategory>([
   'IA1',
   'IA2',
-  'CCA',
   'LAB',
   'PROJECT',
 ]);
@@ -408,11 +410,12 @@ export function computeSubjectAttainment(
     qpMap.set(qp.assessmentId, qp);
   }
 
-  // Strictly exclude IA3 from all CIE calculations, question lists, and averages
+  // Strictly exclude IA3 and CCA from all CIE calculations, question lists, and averages
   const activeAssessments = subject.assessments.filter((asm) => !isExcludedAssessment(asm));
 
-  // If autoMapFromQuestions is enabled, keep effective matrices synced with questions & CO marks
-  const derived = subject.autoMapFromQuestions
+  // Automatically derive and apply CO–PO & CO–PSO matrices from Question–CO–PO/PSO mappings unless explicitly overridden
+  const useAutoMap = subject.autoMapFromQuestions !== false;
+  const derived = useAutoMap
     ? deriveCoPoPsoFromQuestions({ ...subject, assessments: activeAssessments }, questionPapers)
     : null;
   const effectiveCoPoMatrix = derived ? derived.coPoMatrix : subject.coPoMatrix;
@@ -432,26 +435,28 @@ export function computeSubjectAttainment(
     let absentCount = 0;
     let pendingCount = 0;
 
+    const hasValidRecordContent = (rec: StudentMarkRecord | undefined): boolean => {
+      if (!rec || rec.status !== 'ENTERED') return false;
+      const hasRaw = parseValidMark(rec.rawTotal) !== null;
+      const hasQ =
+        rec.questionMarks &&
+        Object.values(rec.questionMarks).some((v) => parseValidMark(v) !== null);
+      const hasR =
+        rec.rubricScores &&
+        Object.values(rec.rubricScores).some((v) => parseValidMark(v) !== null);
+      return Boolean(hasRaw || hasQ || hasR);
+    };
+
     for (const stu of activeStudents) {
       const rec = markMap.get(`${stu.id}__${asm.id}`);
       if (!rec || rec.status === 'NOT_ENTERED') {
         pendingCount++;
       } else if (rec.status === 'ABSENT') {
         absentCount++;
+      } else if (hasValidRecordContent(rec)) {
+        enteredCount++;
       } else {
-        // Verify record actually has numeric content (rawTotal or question/rubric marks)
-        const hasRaw = parseValidMark(rec.rawTotal) !== null;
-        const hasQ =
-          rec.questionMarks &&
-          Object.values(rec.questionMarks).some((v) => parseValidMark(v) !== null);
-        const hasR =
-          rec.rubricScores &&
-          Object.values(rec.rubricScores).some((v) => parseValidMark(v) !== null);
-        if (hasRaw || hasQ || hasR) {
-          enteredCount++;
-        } else {
-          pendingCount++;
-        }
+        pendingCount++;
       }
     }
 
@@ -764,6 +769,130 @@ export function computeSubjectAttainment(
 
   const formulaUsed = `${directFormulaUsed} · ${finalFormulaUsed}`;
 
+  // --- Prerequisite Gate: Require Two IAs (IA1 & IA2) + SEE (or all required CIE + SEE for Labs/Project) ---
+  const iaAssessments = activeAssessments.filter(
+    (a) => a.category === 'IA1' || a.category === 'IA2'
+  );
+  const seeAssessments = activeAssessments.filter((a) => a.category === 'SEE');
+  const gateAssessments: AssessmentComponent[] =
+    iaAssessments.length >= 2
+      ? [...iaAssessments, ...seeAssessments]
+      : activeAssessments.filter(
+          (a) =>
+            a.category !== 'INDIRECT' &&
+            (a.category === 'SEE' ||
+              a.category === 'IA1' ||
+              a.category === 'IA2' ||
+              a.category === 'LAB' ||
+              a.category === 'PROJECT' ||
+              a.isRequired)
+        );
+
+  const labelForAsm = (asm: AssessmentComponent) =>
+    asm.category === 'PROJECT' ? 'Project CIE' : asm.category;
+
+  const isRecordValidForStudent = (
+    stuId: string,
+    asm: AssessmentComponent
+  ): { valid: boolean; reason?: string } => {
+    const rec = markMap.get(`${stuId}__${asm.id}`);
+    if (!rec || rec.status === 'NOT_ENTERED') {
+      return { valid: false, reason: labelForAsm(asm) };
+    }
+    if (rec.status === 'ABSENT') {
+      return { valid: false, reason: `${labelForAsm(asm)} (AB)` };
+    }
+    const hasRaw = parseValidMark(rec.rawTotal) !== null;
+    const hasQ =
+      rec.questionMarks &&
+      Object.values(rec.questionMarks).some((v) => parseValidMark(v) !== null);
+    const hasR =
+      rec.rubricScores &&
+      Object.values(rec.rubricScores).some((v) => parseValidMark(v) !== null);
+    if (asm.category === 'SEE' && seeModeUsed === 'MODE_B') {
+      return hasRaw ? { valid: true } : { valid: false, reason: labelForAsm(asm) };
+    }
+    return hasRaw || hasQ || hasR
+      ? { valid: true }
+      : { valid: false, reason: labelForAsm(asm) };
+  };
+
+  const requiredLabels = gateAssessments.map(labelForAsm);
+  const needsSecondIaMissing =
+    (subject.type === 'THEORY' || subject.type === 'INTEGRATED') && iaAssessments.length < 2;
+  if (needsSecondIaMissing && !requiredLabels.includes('IA2')) {
+    requiredLabels.push('IA2');
+  }
+
+  const statById = new Map(assessmentStats.map((s) => [s.assessmentId, s]));
+  const enteredLabels: string[] = [];
+  const missingLabels: string[] = [];
+
+  for (const asm of gateAssessments) {
+    const lbl = labelForAsm(asm);
+    const stat = statById.get(asm.id);
+    if (stat && stat.enteredCount > 0) {
+      enteredLabels.push(lbl);
+    } else {
+      missingLabels.push(lbl);
+    }
+  }
+  if (needsSecondIaMissing && !missingLabels.includes('IA2')) {
+    missingLabels.push('IA2');
+  }
+
+  const studentEligibilityMap = new Map<
+    string,
+    { eligible: boolean; missingAssessments: string[] }
+  >();
+  let eligibleStudentsCount = 0;
+
+  for (const stu of activeStudents) {
+    const stuMissing: string[] = [];
+    for (const asm of gateAssessments) {
+      const check = isRecordValidForStudent(stu.id, asm);
+      if (!check.valid && check.reason) {
+        stuMissing.push(check.reason);
+      }
+    }
+    if (needsSecondIaMissing) {
+      stuMissing.push('IA2');
+    }
+    const isStuEligible =
+      gateAssessments.length > 0 && !needsSecondIaMissing && stuMissing.length === 0;
+    if (isStuEligible) {
+      eligibleStudentsCount++;
+    }
+    studentEligibilityMap.set(stu.id, {
+      eligible: isStuEligible,
+      missingAssessments: stuMissing,
+    });
+  }
+
+  const gateMet =
+    gateAssessments.length > 0 &&
+    !needsSecondIaMissing &&
+    missingLabels.length === 0 &&
+    eligibleStudentsCount > 0;
+
+  const prerequisiteGate: AssessmentGateInfo = {
+    isMet: gateMet,
+    requiredLabels,
+    enteredLabels,
+    missingLabels,
+    eligibleStudentsCount,
+    totalActiveStudents: activeStudents.length,
+    message: gateMet
+      ? `Prerequisite satisfied (${requiredLabels.join(' + ')} entered). Calculated for ${eligibleStudentsCount} of ${activeStudents.length} active students.`
+      : missingLabels.length > 0
+      ? `CO, PO, and PSO attainment locked until marks are entered for ${requiredLabels.join(', ')}. Missing: ${missingLabels.join(', ')}.`
+      : `CO, PO, and PSO attainment locked until at least one student has entered marks across all required assessments (${requiredLabels.join(', ')}).`,
+  };
+
+  if (!gateMet) {
+    blockers.unshift(prerequisiteGate.message);
+  }
+
   // Maintain full floating-point precision for intermediate COs before PO/PSO weighting
   const coRawFinalMap = new Map<string, number | null>();
 
@@ -771,6 +900,25 @@ export function computeSubjectAttainment(
     const mappedQuestions = questionResults.filter((qr) =>
       qr.coAllocations.some((alloc) => alloc.coCode === co.code && Number(alloc.allocatedMax) > 0)
     );
+
+    if (!gateMet) {
+      coRawFinalMap.set(co.code, null);
+      return {
+        coCode: co.code,
+        description: co.description,
+        mappedQuestionsCount: mappedQuestions.length,
+        assessedQuestionsCount: 0,
+        internalQuestionsCount: 0,
+        externalQuestionsCount: 0,
+        internalLevel: null,
+        externalLevel: null,
+        directLevel: null,
+        indirectLevel: null,
+        finalCoLevel: null,
+        completionStatus: 'Pending',
+        questionBreakdown: mappedQuestions,
+      };
+    }
 
     const internalValid = mappedQuestions.filter(
       (q) =>
@@ -871,6 +1019,7 @@ export function computeSubjectAttainment(
   });
 
   const coDisplayMap = new Map(coResults.map((c) => [c.coCode, c]));
+  const cohortIndirectMap = new Map(coResults.map((c) => [c.coCode, c.indirectLevel]));
 
   // NBA Revised SAR 2025 (GAPC v4.0) Step B — Weighted PO & PSO Attainment:
   // outcome_attainment[j] = sum(M[i][j] * final_co_raw[i]) / sum(M[i][j])
@@ -909,6 +1058,20 @@ export function computeSubjectAttainment(
       const averageMapping = round2(
         mappedCos.reduce((sum, item) => sum + item.mappingLevel, 0) / mappedCos.length
       );
+
+      if (!gateMet) {
+        return {
+          code: outcome.code,
+          title: outcome.title,
+          mappedCos,
+          averageMapping,
+          relevantCoAverage: null,
+          weightedSum: null,
+          mappingWeightSum: null,
+          attainmentValue: null,
+          status: 'Incomplete CO',
+        };
+      }
 
       const validEntries = mappedCos
         .map((m) => ({
@@ -965,6 +1128,289 @@ export function computeSubjectAttainment(
     effectiveCoPsoMatrix
   );
 
+  // --- Per-Student CO, PO & PSO Attainment (calculated only when student meets prerequisite gate) ---
+  const computeStudentAttainment = (stu: Student): StudentAttainmentResult => {
+    const eligInfo = studentEligibilityMap.get(stu.id) ?? {
+      eligible: false,
+      missingAssessments: requiredLabels,
+    };
+
+    const emptyCoScores: Record<string, StudentCoScore> = {};
+    for (const co of subject.cos) {
+      emptyCoScores[co.code] = {
+        coCode: co.code,
+        internalPct: null,
+        externalPct: null,
+        internalLevel: null,
+        externalLevel: null,
+        directLevel: null,
+        finalCoLevel: null,
+      };
+    }
+
+    const emptyPoScores: Record<string, number | null> = {};
+    for (const po of programOutcomes) emptyPoScores[po.code] = null;
+    const emptyPsoScores: Record<string, number | null> = {};
+    for (const pso of subject.psos) emptyPsoScores[pso.code] = null;
+
+    if (!gateMet || !eligInfo.eligible) {
+      return {
+        studentId: stu.id,
+        serialNo: stu.serialNo,
+        usn: stu.usn,
+        name: stu.name,
+        section: stu.section,
+        eligible: false,
+        missingAssessments: eligInfo.missingAssessments,
+        coScores: emptyCoScores,
+        poScores: emptyPoScores,
+        psoScores: emptyPsoScores,
+        averageCo: null,
+        averagePo: null,
+        averagePso: null,
+      };
+    }
+
+    const coIntEarned: Record<string, number> = {};
+    const coIntPossible: Record<string, number> = {};
+    const coExtEarned: Record<string, number> = {};
+    const coExtPossible: Record<string, number> = {};
+
+    for (const co of subject.cos) {
+      coIntEarned[co.code] = 0;
+      coIntPossible[co.code] = 0;
+      coExtEarned[co.code] = 0;
+      coExtPossible[co.code] = 0;
+    }
+
+    for (const asm of activeAssessments) {
+      if (asm.category === 'INDIRECT') continue;
+      const isSee = asm.category === 'SEE';
+      const isCie = INTERNAL_CATEGORIES.has(asm.category);
+      if (!isSee && !isCie) continue;
+
+      const rec = markMap.get(`${stu.id}__${asm.id}`);
+      if (!rec || rec.status !== 'ENTERED') continue;
+
+      const targetEarned = isSee ? coExtEarned : coIntEarned;
+      const targetPossible = isSee ? coExtPossible : coIntPossible;
+
+      const qp = qpMap.get(asm.id);
+      const qpQuestions = (qp?.questions ?? []).filter((q) => Number(q.maxMarks || 0) > 0);
+
+      if (isSee && seeModeUsed === 'MODE_B') {
+        const rawTotal = parseValidMark(rec.rawTotal);
+        if (rawTotal !== null && asm.rawMax > 0) {
+          const ratio = Math.max(0, Math.min(1, rawTotal / asm.rawMax));
+          for (const co of subject.cos) {
+            targetEarned[co.code] += ratio * asm.rawMax;
+            targetPossible[co.code] += asm.rawMax;
+          }
+        }
+        continue;
+      }
+
+      if (asm.rubricScale === 'SYLLABUS_1_5' && qpQuestions.length > 0) {
+        const hasAnyCrit = qpQuestions.some(
+          (q) => getEffectiveQuestionMark(rec, q.id, true) !== null
+        );
+        if (hasAnyCrit) {
+          for (const q of qpQuestions) {
+            const score = getEffectiveQuestionMark(rec, q.id, true);
+            if (score === null) continue;
+            const validAllocs = q.coAllocations.filter((a) => Number(a.allocatedMax) > 0);
+            const allocSum = validAllocs.reduce((acc, a) => acc + Number(a.allocatedMax), 0);
+            if (allocSum <= 0) continue;
+            for (const alloc of validAllocs) {
+              const factor = Number(alloc.allocatedMax) / allocSum;
+              targetEarned[alloc.coCode] =
+                (targetEarned[alloc.coCode] || 0) + Math.max(0, score) * factor;
+              targetPossible[alloc.coCode] =
+                (targetPossible[alloc.coCode] || 0) + Number(q.maxMarks) * factor;
+            }
+          }
+        } else {
+          const rawTotal = parseValidMark(rec.rawTotal);
+          if (rawTotal !== null && asm.rawMax > 0) {
+            const ratio = Math.max(0, Math.min(1, rawTotal / asm.rawMax));
+            const targetCos =
+              asm.mappedCos.length > 0 ? asm.mappedCos : subject.cos.map((c) => c.code);
+            for (const coCode of targetCos) {
+              targetEarned[coCode] = (targetEarned[coCode] || 0) + ratio * asm.rawMax;
+              targetPossible[coCode] = (targetPossible[coCode] || 0) + asm.rawMax;
+            }
+          }
+        }
+        continue;
+      }
+
+      if (qpQuestions.length > 0) {
+        const isChoiceIa = asm.choiceScheme === 'ANY_2_OF_4';
+        const isChoiceSee = asm.choiceScheme === 'VTU_5_MODULES_OR';
+        const hasSpecificQMarks =
+          (rec.questionMarks &&
+            Object.values(rec.questionMarks).some((v) => parseValidMark(v) !== null)) ||
+          (rec.rubricScores &&
+            Object.values(rec.rubricScores).some((v) => parseValidMark(v) !== null));
+
+        for (const q of qpQuestions) {
+          if (isStudentOptionalUnchosen(q, rec, qpQuestions, isChoiceIa, isChoiceSee)) {
+            continue;
+          }
+          let score: number | null = null;
+          if (hasSpecificQMarks) {
+            score = getEffectiveQuestionMark(rec, q.id, false);
+          } else {
+            const rawTotal = parseValidMark(rec.rawTotal);
+            if (rawTotal !== null && asm.rawMax > 0) {
+              score = (rawTotal / asm.rawMax) * q.maxMarks;
+            }
+          }
+          if (score === null) continue;
+
+          const validAllocs = q.coAllocations.filter((a) => Number(a.allocatedMax) > 0);
+          const allocSum = validAllocs.reduce((acc, a) => acc + Number(a.allocatedMax), 0);
+          if (allocSum <= 0) continue;
+
+          for (const alloc of validAllocs) {
+            const factor = Number(alloc.allocatedMax) / allocSum;
+            targetEarned[alloc.coCode] =
+              (targetEarned[alloc.coCode] || 0) + Math.max(0, score) * factor;
+            targetPossible[alloc.coCode] =
+              (targetPossible[alloc.coCode] || 0) + Number(q.maxMarks) * factor;
+          }
+        }
+        continue;
+      }
+
+      const rawTotal = parseValidMark(rec.rawTotal);
+      if (rawTotal !== null && asm.rawMax > 0) {
+        const ratio = Math.max(0, Math.min(1, rawTotal / asm.rawMax));
+        const targetCos =
+          asm.mappedCos.length > 0 ? asm.mappedCos : subject.cos.map((c) => c.code);
+        for (const coCode of targetCos) {
+          targetEarned[coCode] = (targetEarned[coCode] || 0) + ratio * asm.rawMax;
+          targetPossible[coCode] = (targetPossible[coCode] || 0) + asm.rawMax;
+        }
+      }
+    }
+
+    const coScores: Record<string, StudentCoScore> = {};
+    const stuCoRawMap = new Map<string, number | null>();
+
+    for (const co of subject.cos) {
+      const intPos = coIntPossible[co.code] || 0;
+      const intEarn = coIntEarned[co.code] || 0;
+      const extPos = coExtPossible[co.code] || 0;
+      const extEarn = coExtEarned[co.code] || 0;
+
+      const intPctRaw =
+        intPos > 0 ? Math.min(100, Math.max(0, (intEarn / intPos) * 100)) : null;
+      const extPctRaw =
+        extPos > 0 ? Math.min(100, Math.max(0, (extEarn / extPos) * 100)) : null;
+
+      const internalRaw = intPctRaw !== null ? (intPctRaw / 100) * 3 : null;
+      const externalRaw = extPctRaw !== null ? (extPctRaw / 100) * 3 : null;
+
+      let directRaw: number | null = null;
+      if (Math.abs(cieSeeTotal - 100) <= 0.01) {
+        if (cieWeight === 0) {
+          directRaw = externalRaw;
+        } else if (seeWeight === 0) {
+          directRaw = internalRaw;
+        } else if (internalRaw !== null && externalRaw !== null) {
+          directRaw = (internalRaw * cieWeight + externalRaw * seeWeight) / 100;
+        } else if (internalRaw !== null) {
+          directRaw = internalRaw;
+        } else if (externalRaw !== null) {
+          directRaw = externalRaw;
+        }
+      }
+
+      const indirectRaw = cohortIndirectMap.get(co.code) ?? null;
+      let finalRaw: number | null = null;
+      if (directRaw !== null) {
+        if (
+          indirectEnabled &&
+          indirectRaw !== null &&
+          Math.abs(directIndirectTotal - 100) <= 0.01
+        ) {
+          finalRaw = (directRaw * directWeight + indirectRaw * indirectWeight) / 100;
+        } else {
+          finalRaw = directRaw;
+        }
+      }
+
+      stuCoRawMap.set(co.code, finalRaw);
+      coScores[co.code] = {
+        coCode: co.code,
+        internalPct: intPctRaw !== null ? round2(intPctRaw) : null,
+        externalPct: extPctRaw !== null ? round2(extPctRaw) : null,
+        internalLevel: internalRaw !== null ? round2(internalRaw) : null,
+        externalLevel: externalRaw !== null ? round2(externalRaw) : null,
+        directLevel: directRaw !== null ? round2(directRaw) : null,
+        finalCoLevel: finalRaw !== null ? round2(finalRaw) : null,
+      };
+    }
+
+    const computeStuOutcomeScores = (
+      outcomes: Array<{ code: string }>,
+      matrix: Record<string, Record<string, MappingLevel>> | undefined
+    ): Record<string, number | null> => {
+      const out: Record<string, number | null> = {};
+      for (const outcome of outcomes) {
+        let weightedSum = 0;
+        let weightTotal = 0;
+        for (const co of subject.cos) {
+          const mLevel = matrix?.[co.code]?.[outcome.code] ?? null;
+          const coRaw = stuCoRawMap.get(co.code) ?? null;
+          if ((mLevel === 1 || mLevel === 2 || mLevel === 3) && coRaw !== null) {
+            weightedSum += mLevel * coRaw;
+            weightTotal += mLevel;
+          }
+        }
+        out[outcome.code] = weightTotal > 0 ? round2(weightedSum / weightTotal) : null;
+      }
+      return out;
+    };
+
+    const poScores = computeStuOutcomeScores(programOutcomes, effectiveCoPoMatrix);
+    const psoScores = computeStuOutcomeScores(subject.psos, effectiveCoPsoMatrix);
+
+    const validCoVals = subject.cos
+      .map((c) => coScores[c.code]?.finalCoLevel ?? null)
+      .filter((v): v is number => v !== null);
+    const validPoVals = Object.values(poScores).filter((v): v is number => v !== null);
+    const validPsoVals = Object.values(psoScores).filter((v): v is number => v !== null);
+
+    return {
+      studentId: stu.id,
+      serialNo: stu.serialNo,
+      usn: stu.usn,
+      name: stu.name,
+      section: stu.section,
+      eligible: true,
+      missingAssessments: [],
+      coScores,
+      poScores,
+      psoScores,
+      averageCo:
+        validCoVals.length > 0
+          ? round2(validCoVals.reduce((a, b) => a + b, 0) / validCoVals.length)
+          : null,
+      averagePo:
+        validPoVals.length > 0
+          ? round2(validPoVals.reduce((a, b) => a + b, 0) / validPoVals.length)
+          : null,
+      averagePso:
+        validPsoVals.length > 0
+          ? round2(validPsoVals.reduce((a, b) => a + b, 0) / validPsoVals.length)
+          : null,
+    };
+  };
+
+  const studentResults: StudentAttainmentResult[] = activeStudents.map(computeStudentAttainment);
+
   const totalEnteredAcross = assessmentStats.reduce(
     (s, a) => s + a.enteredCount + a.absentCount,
     0
@@ -979,7 +1425,9 @@ export function computeSubjectAttainment(
   }
 
   let coStatus: WorkflowStatus = 'Not Started';
-  if (coResults.length > 0 && coResults.every((c) => c.completionStatus === 'Calculated')) {
+  if (!gateMet) {
+    coStatus = totalEnteredAcross > 0 ? 'Marks In Progress' : 'Not Started';
+  } else if (coResults.length > 0 && coResults.every((c) => c.completionStatus === 'Calculated')) {
     coStatus = 'Calculation Completed';
   } else if (coResults.some((c) => c.finalCoLevel !== null || c.assessedQuestionsCount > 0)) {
     coStatus = 'Marks In Progress';
@@ -988,19 +1436,27 @@ export function computeSubjectAttainment(
   const anyPoMapped = poResults.some((p) => p.mappedCos.length > 0);
   let poStatus: WorkflowStatus = 'Mapping Pending';
   if (anyPoMapped) {
-    const mappedPos = poResults.filter((p) => p.mappedCos.length > 0);
-    poStatus = mappedPos.every((p) => p.status === 'Calculated')
-      ? 'Calculation Completed'
-      : 'Marks In Progress';
+    if (!gateMet) {
+      poStatus = totalEnteredAcross > 0 ? 'Marks In Progress' : 'Not Started';
+    } else {
+      const mappedPos = poResults.filter((p) => p.mappedCos.length > 0);
+      poStatus = mappedPos.every((p) => p.status === 'Calculated')
+        ? 'Calculation Completed'
+        : 'Marks In Progress';
+    }
   }
 
   const anyPsoMapped = psoResults.some((p) => p.mappedCos.length > 0);
   let psoStatus: WorkflowStatus = 'Mapping Pending';
   if (anyPsoMapped) {
-    const mappedPsos = psoResults.filter((p) => p.mappedCos.length > 0);
-    psoStatus = mappedPsos.every((p) => p.status === 'Calculated')
-      ? 'Calculation Completed'
-      : 'Marks In Progress';
+    if (!gateMet) {
+      psoStatus = totalEnteredAcross > 0 ? 'Marks In Progress' : 'Not Started';
+    } else {
+      const mappedPsos = psoResults.filter((p) => p.mappedCos.length > 0);
+      psoStatus = mappedPsos.every((p) => p.status === 'Calculated')
+        ? 'Calculation Completed'
+        : 'Marks In Progress';
+    }
   }
 
   return {
@@ -1015,6 +1471,8 @@ export function computeSubjectAttainment(
     coResults,
     poResults,
     psoResults,
+    prerequisiteGate,
+    studentResults,
     assessmentStats,
     marksStatus,
     coStatus,

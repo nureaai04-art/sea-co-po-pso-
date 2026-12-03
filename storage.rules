@@ -1,0 +1,20 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isVerified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    match /seacet-obe/{category}/{scopeId}/{fileName} {
+      allow read: if isVerified();
+      allow write: if isVerified() &&
+        request.resource.size <= 25 * 1024 * 1024 &&
+        category in ['REPORT_PDF', 'REPORT_XLSX', 'QUESTION_PAPER', 'STUDENT_IMPORT', 'BACKUP_JSON', 'OTHER'];
+      allow delete: if isVerified();
+    }
+  }
+}

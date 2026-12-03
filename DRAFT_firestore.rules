@@ -97,8 +97,9 @@ service cloud.firestore {
 
     function isValidTeacherInvite(data) {
       return data.keys().hasAll(['email', 'displayName', 'assignedSubjectIds', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['email', 'displayName', 'department', 'assignedSubjectIds', 'status', 'claimedByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'username', 'displayName', 'department', 'assignedSubjectIds', 'status', 'claimedByUid', 'createdAt', 'updatedAt']) &&
         isReqString(data.email, 3, 200) &&
+        isOptString(data.get('username', null), 64) &&
         isReqString(data.displayName, 1, 120) &&
         isOptString(data.get('department', null), 120) &&
         data.assignedSubjectIds is list &&
@@ -223,10 +224,27 @@ service cloud.firestore {
         isReqString(data.collegeName, 2, 160) &&
         isReqString(data.department, 2, 160) &&
         isReqString(data.academicYear, 2, 40) &&
-        isOptString(data.get('semesterLabel', null), 40) &&
+        isOptString(data.get('semesterLabel', null), 120) &&
         (data.get('defaultThresholds', null) == null || data.defaultThresholds is map) &&
         isOptString(data.get('updatedByUid', null), 128) &&
         data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidStorageFile(data) {
+      return data.keys().hasAll(['name', 'category', 'storagePath', 'downloadUrl', 'contentType', 'sizeBytes', 'uploadedByUid', 'uploadedByName', 'createdAt']) &&
+        data.keys().hasOnly(['name', 'category', 'subjectId', 'assessmentId', 'storagePath', 'downloadUrl', 'contentType', 'sizeBytes', 'uploadedByUid', 'uploadedByName', 'createdAt']) &&
+        isReqString(data.name, 1, 180) &&
+        data.category in ['REPORT_PDF', 'REPORT_XLSX', 'QUESTION_PAPER', 'STUDENT_IMPORT', 'BACKUP_JSON', 'OTHER'] &&
+        isOptString(data.get('subjectId', null), 64) &&
+        isOptString(data.get('assessmentId', null), 64) &&
+        isReqString(data.storagePath, 1, 400) &&
+        isReqString(data.downloadUrl, 1, 1500) &&
+        isReqString(data.contentType, 1, 120) &&
+        data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 52428800 &&
+        isValidId(data.uploadedByUid) &&
+        data.uploadedByUid == request.auth.uid &&
+        isReqString(data.uploadedByName, 1, 120) &&
+        data.createdAt is string && data.createdAt.size() <= 64;
     }
 
     // --- Connection test doc ---
@@ -320,13 +338,8 @@ service cloud.firestore {
 
     // --- Subjects & Subcollections ---
     match /subjects/{subjectId} {
-      allow get: if isValidId(subjectId) && (isAdmin() || isSubjectAssignedTeacher(subjectId));
-      allow list: if isAdmin() || (
-        isVerified() && (
-          resource.data.assignedTeacherUid == request.auth.uid ||
-          resource.data.assignedTeacherEmail == request.auth.token.email
-        )
-      );
+      allow get: if isValidId(subjectId) && (isAdmin() || isActiveUser());
+      allow list: if isAdmin() || isActiveUser();
       allow create: if isValidId(subjectId) && isAdmin() && isValidSubject(incoming());
       allow update: if isValidId(subjectId) && isVerified() && isValidSubject(incoming()) && (
         isAdmin() ||
@@ -346,24 +359,24 @@ service cloud.firestore {
       allow delete: if false;
 
       match /questionPapers/{assessmentId} {
-        allow get: if isValidId(subjectId) && isValidId(assessmentId) && (isAdmin() || isSubjectAssignedTeacher(subjectId));
-        allow list: if isValidId(subjectId) && (isAdmin() || isSubjectAssignedTeacher(subjectId));
+        allow get: if isValidId(subjectId) && isValidId(assessmentId) && (isAdmin() || isActiveUser());
+        allow list: if isValidId(subjectId) && (isAdmin() || isActiveUser());
         allow create, update: if isValidId(subjectId) && isValidId(assessmentId) && isValidQuestionPaper(incoming()) &&
           (isAdmin() || isSubjectAssignedTeacher(subjectId));
         allow delete: if isValidId(subjectId) && isValidId(assessmentId) && isAdmin();
       }
 
       match /marks/{markDocId} {
-        allow get: if isValidId(subjectId) && isValidId(markDocId) && (isAdmin() || isSubjectAssignedTeacher(subjectId));
-        allow list: if isValidId(subjectId) && (isAdmin() || isSubjectAssignedTeacher(subjectId));
+        allow get: if isValidId(subjectId) && isValidId(markDocId) && (isAdmin() || isActiveUser());
+        allow list: if isValidId(subjectId) && (isAdmin() || isActiveUser());
         allow create, update: if isValidId(subjectId) && isValidId(markDocId) && isValidStudentMark(incoming()) &&
           (isAdmin() || isSubjectAssignedTeacher(subjectId));
         allow delete: if false;
       }
 
       match /attainment/{docId} {
-        allow get: if isValidId(subjectId) && isValidId(docId) && (isAdmin() || isSubjectAssignedTeacher(subjectId));
-        allow list: if isValidId(subjectId) && (isAdmin() || isSubjectAssignedTeacher(subjectId));
+        allow get: if isValidId(subjectId) && isValidId(docId) && (isAdmin() || isActiveUser());
+        allow list: if isValidId(subjectId) && (isAdmin() || isActiveUser());
         allow create, update: if isValidId(subjectId) && isValidId(docId) && isValidAttainmentSnapshot(incoming()) &&
           (isAdmin() || isSubjectAssignedTeacher(subjectId));
         allow delete: if false;
@@ -383,6 +396,21 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create, update: if isValidId(settingId) && isAdmin() && isValidSystemSettings(incoming());
       allow delete: if false;
+    }
+
+    // --- Firebase Storage File Index ---
+    match /storageFiles/{fileId} {
+      allow get: if isValidId(fileId) && (isAdmin() || isActiveUser());
+      allow list: if isAdmin() || isActiveUser();
+      allow create: if isValidId(fileId) && isVerified() && isValidStorageFile(incoming()) && (
+        isAdmin() ||
+        (incoming().get('subjectId', null) != null && isSubjectAssignedTeacher(incoming().subjectId))
+      );
+      allow update: if false;
+      allow delete: if isValidId(fileId) && isVerified() && (
+        isAdmin() ||
+        (existing().get('subjectId', null) != null && isSubjectAssignedTeacher(existing().subjectId))
+      );
     }
   }
 }

@@ -4,12 +4,18 @@ import {
   AlertCircle,
   ArrowUpRight,
   BookCheck,
+  CalendarDays,
   CheckCircle2,
   ClipboardList,
   Search,
   UserCheck,
   Users,
 } from 'lucide-react';
+import {
+  resolveSubjectSemesterId,
+  resolveUserSemesterId,
+  SEM7_TIMETABLE,
+} from '../data/subjectTemplates';
 import { Student, SubjectConfig, UserProfile } from '../types/academic';
 
 interface AdminDashboardProps {
@@ -32,6 +38,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const isAdmin = user.role === 'ADMIN';
+  const isSem7 =
+    resolveUserSemesterId(user) === 'SEM7' ||
+    subjects.some((s) => resolveSubjectSemesterId(s) === 'SEM7');
 
   const activeStudents = useMemo(
     () => students.filter((s) => s.status === 'ACTIVE'),
@@ -85,18 +94,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   }, [subjects, search, statusFilter]);
 
+  const batch1Count = activeStudents.filter((s) => s.section === 'Batch 1').length;
+  const batch2Count = activeStudents.filter((s) => s.section === 'Batch 2').length;
+
   const kpiCards = [
     {
       label: 'Active Students',
       value: summary.totalStudents,
-      sub: `${students.filter((s) => s.section === 'Batch 1' && s.status === 'ACTIVE').length} Batch 1 · ${students.filter((s) => s.section === 'Batch 2' && s.status === 'ACTIVE').length} Batch 2`,
+      sub:
+        batch2Count > 0
+          ? `${batch1Count} Batch 1 · ${batch2Count} Batch 2`
+          : `${summary.totalStudents} VII Sem AI&DS Students`,
       gradient: 'from-[#0F2952] to-[#1D4ED8]',
       icon: Users,
     },
     {
       label: 'Configured Subjects',
       value: summary.totalSubjects,
-      sub: 'IA3 excluded · Syllabus aligned',
+      sub: 'IA3 & CCA excluded · Syllabus aligned',
       gradient: 'from-[#1D4ED8] to-[#0284C7]',
       icon: BookCheck,
     },
@@ -170,7 +185,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       <div className="rounded-2xl bg-gradient-to-r from-[#0B1F44] via-[#153E82] to-[#0D9488] text-white p-6 lg:p-8 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
         <div>
           <div className="text-xs font-medium text-cyan-200 mb-1.5">
-            SEA College of Engineering and Technology · 3rd Semester Section D
+            {isSem7
+              ? `SEA College of Engineering and Technology · 7th Semester AI&DS · Hall ${SEM7_TIMETABLE.lectureHall} · Class Teacher: ${SEM7_TIMETABLE.classTeacher}`
+              : 'SEA College of Engineering and Technology · 3rd Semester Section D'}
           </div>
           <h1 className="text-2xl lg:text-3xl font-bold tracking-tight text-balance">
             {isAdmin
@@ -179,7 +196,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </h1>
           <p className="text-sm text-blue-100/90 mt-1.5 max-w-2xl">
             {isAdmin
-              ? 'Monitor subject completion, assign faculty, manage the 60-student master register, and open any subject workspace in full administrative read/write mode.'
+              ? `Monitor subject completion, assign faculty, manage the ${summary.totalStudents}-student master register, and open any subject workspace in full administrative read/write mode.`
               : `Signed in as ${user.displayName}. Edit marks and question–CO allocations in your assigned subject (${
                   user.assignedSubjectIds.join(', ') || 'None'
                 }), and view all other subjects & CO–PO–PSO mappings in read-only mode.`}
@@ -372,6 +389,171 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </table>
         </div>
       </div>
+
+      {/* 7th Semester Weekly Timetable & Course Faculty Allocation */}
+      {isSem7 && (
+        <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+          <div className="p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
+                <CalendarDays className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  7th Semester Weekly Timetable · Lecture Hall {SEM7_TIMETABLE.lectureHall}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Class Teacher: <strong>{SEM7_TIMETABLE.classTeacher}</strong> · WEF:{' '}
+                  <span className="font-mono">{SEM7_TIMETABLE.wefDate}</span> · Approved By (HOD):{' '}
+                  <strong>{SEM7_TIMETABLE.hodName}</strong> · Click any course slot to open
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto erp-scroll">
+            <table className="w-full text-center border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-700">
+                  <th className="py-2.5 px-3 text-left border-r border-slate-200">DAY \ TIME</th>
+                  <th className="py-2.5 px-2.5 border-r border-slate-200">
+                    <div>P1</div>
+                    <div className="font-mono text-[10px] text-slate-500">8.30–9.30</div>
+                  </th>
+                  <th className="py-2.5 px-2.5 border-r border-slate-200">
+                    <div>P2</div>
+                    <div className="font-mono text-[10px] text-slate-500">9.30–10.30</div>
+                  </th>
+                  <th className="py-2.5 px-2 border-r border-slate-200 bg-amber-50/70 text-amber-800">
+                    <div>Tea Break</div>
+                    <div className="font-mono text-[10px]">10.30–10.55</div>
+                  </th>
+                  <th className="py-2.5 px-2.5 border-r border-slate-200">
+                    <div>P3</div>
+                    <div className="font-mono text-[10px] text-slate-500">10.55–11.50</div>
+                  </th>
+                  <th className="py-2.5 px-2.5 border-r border-slate-200">
+                    <div>P4</div>
+                    <div className="font-mono text-[10px] text-slate-500">11.50–12.45</div>
+                  </th>
+                  <th className="py-2.5 px-2 border-r border-slate-200 bg-amber-50/70 text-amber-800">
+                    <div>Lunch Break</div>
+                    <div className="font-mono text-[10px]">12.45–1.30</div>
+                  </th>
+                  <th className="py-2.5 px-2.5 border-r border-slate-200">
+                    <div>P5</div>
+                    <div className="font-mono text-[10px] text-slate-500">1.30–2.25</div>
+                  </th>
+                  <th className="py-2.5 px-2.5 border-r border-slate-200">
+                    <div>P6</div>
+                    <div className="font-mono text-[10px] text-slate-500">2.25–3.20</div>
+                  </th>
+                  <th className="py-2.5 px-2.5">
+                    <div>P7</div>
+                    <div className="font-mono text-[10px] text-slate-500">3.20–4.15</div>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {SEM7_TIMETABLE.rows.map((row, rIdx) => {
+                  let periodCursor = 0;
+                  const elements: React.ReactNode[] = [];
+                  for (let cIdx = 0; cIdx < row.cells.length; cIdx++) {
+                    const cell = row.cells[cIdx];
+                    const span = cell.colSpan ?? 1;
+                    if (periodCursor === 2) {
+                      if (rIdx === 0) {
+                        elements.push(
+                          <td
+                            key="tea_break"
+                            rowSpan={SEM7_TIMETABLE.rows.length}
+                            className="px-2 py-2 bg-amber-50/50 border-r border-slate-200 font-semibold text-[11px] text-amber-800 align-middle"
+                          >
+                            BREAK
+                          </td>
+                        );
+                      }
+                    }
+                    if (periodCursor === 4) {
+                      if (rIdx === 0) {
+                        elements.push(
+                          <td
+                            key="lunch_break"
+                            rowSpan={SEM7_TIMETABLE.rows.length}
+                            className="px-2 py-2 bg-amber-50/50 border-r border-slate-200 font-semibold text-[11px] text-amber-800 align-middle"
+                          >
+                            LUNCH
+                          </td>
+                        );
+                      }
+                    }
+
+                    const tone =
+                      cell.kind === 'LAB'
+                        ? 'bg-teal-50/70 text-teal-900 hover:bg-teal-100/80'
+                        : cell.kind === 'PROJECT'
+                        ? 'bg-indigo-50/70 text-indigo-900 hover:bg-indigo-100/80'
+                        : cell.subjectId
+                        ? 'bg-white text-slate-900 hover:bg-blue-50'
+                        : 'bg-slate-50/70 text-slate-500';
+
+                    elements.push(
+                      <td
+                        key={`${row.day}_${cIdx}`}
+                        colSpan={span}
+                        className={`p-2 border-r border-slate-200 last:border-r-0 ${tone}`}
+                      >
+                        {cell.subjectId ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenSubject(cell.subjectId!)}
+                            className="w-full font-semibold hover:underline cursor-pointer"
+                            title={`Open ${cell.subjectId}`}
+                          >
+                            {cell.label}
+                          </button>
+                        ) : (
+                          <span>{cell.label}</span>
+                        )}
+                      </td>
+                    );
+                    periodCursor += span;
+                  }
+
+                  return (
+                    <tr key={row.day}>
+                      <td className="py-2.5 px-3 text-left font-bold text-slate-800 bg-slate-50/70 border-r border-slate-200 whitespace-nowrap">
+                        {row.day}
+                      </td>
+                      {elements}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="p-4 bg-slate-50/60 border-t border-slate-200 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+            {SEM7_TIMETABLE.courseAllocations.map((item, idx) => (
+              <button
+                key={`${item.code}_${item.shortCode}_${idx}`}
+                type="button"
+                onClick={() => onOpenSubject(item.subjectId)}
+                className="text-left p-3 rounded-xl bg-white border border-slate-200 hover:border-blue-400 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono font-bold text-[#0F2952]">{item.code}</span>
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    {item.shortCode} · {item.kind}
+                  </span>
+                </div>
+                <div className="font-semibold text-slate-800 mt-1 line-clamp-1">{item.name}</div>
+                <div className="text-[11px] text-slate-500 mt-0.5">{item.facultyName}</div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </motion.div>
   );
 };

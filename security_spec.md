@@ -8,6 +8,8 @@
 5. **Immutable Audit Logs**: `/auditLogs/{logId}` supports `create` by authenticated active faculty/admin (with `actorUid == request.auth.uid`) and `read` only by Admin. `update` and `delete` are strictly forbidden.
 6. **NULL vs Zero & Mark Bounds**: Marks documents must store explicit `status` (`NOT_ENTERED`, `ENTERED`, `ABSENT`) and numeric totals within valid bounds (`>= 0`, `<= 1000`).
 7. **Strict Path & Payload Bounds**: Every document ID matches `^[a-zA-Z0-9_\-]+$`, every string enforces `.size()` limits, and every write validates exact required and allowed keys (`hasAll` + `hasOnly`).
+8. **View-Only Cross-Subject Access**: Verified active faculty may view non-PII course configurations, question papers, marks, and storage indexes across all subjects, while writes remain strictly restricted to Admin or the subject's assigned teacher.
+9. **Firebase Storage Metadata & Bucket Integrity**: Cloud Storage files (`seacet-obe/{category}/{scopeId}/{fileName}`) require verified email authentication and bounded file sizes (`<= 25 MB`), indexed in `/storageFiles/{fileId}` with strict creator `uploadedByUid == request.auth.uid` checks.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Self-Elevation to Admin**: Unprivileged user writes `/users/{uid}` with `role: "ADMIN"`. Expected: `PERMISSION_DENIED`.

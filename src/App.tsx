@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Menu } from 'lucide-react';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AuditAndSettings } from './components/AuditAndSettings';
@@ -9,9 +9,13 @@ import { AdminRoute, Sidebar } from './components/Sidebar';
 import { StudentManagement } from './components/StudentManagement';
 import { SubjectWorkspace } from './components/SubjectWorkspace';
 import { TeacherManagement } from './components/TeacherManagement';
+import { resolveUserSemesterId } from './data/subjectTemplates';
 import {
+  deleteCloudFileApi,
   fetchBootstrapData,
   importStudentsApi,
+  isFirebaseSessionActive,
+  isGoogleSignInInProgress,
   saveMarksApi,
   saveQuestionPaperApi,
   saveSettingsApi,
@@ -19,13 +23,24 @@ import {
   saveSubjectConfigApi,
   saveTeacherApi,
   setAuthToken,
+  setFirebaseSessionUser,
+  signOutAll,
+  uploadCloudFileApi,
 } from './services/apiClient';
 import { computeSubjectAttainment } from './services/attainmentEngine';
+import {
+  listenFirebaseAuthState,
+  resolveFirebaseUserProfile,
+  subscribeFirestoreCore,
+  subscribeFirestoreSubjectDetails,
+} from './services/firestoreWorkspaceService';
 import { logError } from './services/logger';
 import {
   AttainmentCalculationResult,
   AuditLogEntry,
   QuestionPaper,
+  StorageFileCategory,
+  StorageFileRecord,
   Student,
   StudentMarkRecord,
   SubjectConfig,
@@ -43,6 +58,7 @@ function AppShell() {
   const [subjects, setSubjects] = useState<SubjectConfig[]>([]);
   const [teachers, setTeachers] = useState<UserProfile[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [storageFiles, setStorageFiles] = useState<StorageFileRecord[]>([]);
 
   const [questionPapersBySubject, setQuestionPapersBySubject] = useState<
     Record<string, QuestionPaper[]>
@@ -71,6 +87,7 @@ function AppShell() {
       setMarksBySubject(data.marksBySubject ?? {});
       setTeachers(Array.isArray(data.users) ? data.users : []);
       setAuditLogs(Array.isArray(data.auditLogs) ? data.auditLogs : []);
+      setStorageFiles(Array.isArray(data.storageFiles) ? data.storageFiles : []);
 
       if (data.user.role === 'TEACHER') {
         const defaultSub = safeAssigned[0] || safeSubjects[0]?.id || null;
@@ -83,28 +100,78 @@ function AppShell() {
     }
   }, []);
 
-  const handleAuthenticated = async (profile: UserProfile) => {
-    setAuthError(null);
-    const safeAssigned = Array.isArray(profile.assignedSubjectIds)
-      ? profile.assignedSubjectIds
-      : [];
-    setUserProfile({ ...profile, assignedSubjectIds: safeAssigned });
-    setActiveRoute('overview');
-    setActiveSubjectId(safeAssigned[0] || null);
-    setLoadingData(true);
-    try {
-      await loadWorkspaceData();
-    } catch (err) {
-      logError('Workspace', 'Failed to load workspace bootstrap data.', err);
-      setAuthError(err instanceof Error ? err.message : 'Unable to load workspace data.');
-      setUserProfile(null);
-      setAuthToken(null);
-      setLoadingData(false);
-    }
-  };
+  const handleAuthenticated = useCallback(
+    async (profile: UserProfile) => {
+      setAuthError(null);
+      const safeAssigned = Array.isArray(profile.assignedSubjectIds)
+        ? profile.assignedSubjectIds
+        : [];
+      setUserProfile({ ...profile, assignedSubjectIds: safeAssigned });
+      setActiveRoute('overview');
+      setActiveSubjectId(safeAssigned[0] || null);
+      setLoadingData(true);
+      try {
+        await loadWorkspaceData();
+      } catch (err) {
+        logError('Workspace', 'Failed to load workspace bootstrap data.', err);
+        setAuthError(err instanceof Error ? err.message : 'Unable to load workspace data.');
+        setUserProfile(null);
+        setAuthToken(null);
+        setLoadingData(false);
+      }
+    },
+    [loadWorkspaceData]
+  );
 
-  const handleSignOut = () => {
-    setAuthToken(null);
+  // Restore verified Firebase Google session on page refresh
+  useEffect(() => {
+    const unsub = listenFirebaseAuthState((fbUser) => {
+      if (!fbUser) return;
+      if (isGoogleSignInInProgress() || isFirebaseSessionActive()) return;
+
+      void resolveFirebaseUserProfile(fbUser)
+        .then((profile) => {
+          setFirebaseSessionUser(profile);
+          return handleAuthenticated(profile);
+        })
+        .catch((err) => {
+          logError('AuthRestore', 'Unable to restore Firebase session.', err);
+          setFirebaseSessionUser(null);
+          setAuthError(err instanceof Error ? err.message : 'Firebase authentication failed.');
+        });
+    });
+    return () => unsub();
+  }, [handleAuthenticated]);
+
+  // Real-time Firestore subscriptions for core collections when signed in via Firebase
+  useEffect(() => {
+    if (!userProfile || !isFirebaseSessionActive()) return;
+    return subscribeFirestoreCore(userProfile, {
+      onSettings: (next) => setSettings(next),
+      onStudents: (list) => setStudents(list),
+      onSubjects: (list) => setSubjects(list),
+      onStorageFiles: (files) => setStorageFiles(files),
+      onAuditLogs:
+        userProfile.role === 'ADMIN' ? (logs) => setAuditLogs(logs) : undefined,
+    });
+  }, [userProfile?.uid, userProfile?.role]);
+
+  // Real-time Firestore subscription for the active subject's question papers & marks
+  useEffect(() => {
+    if (!userProfile || !activeSubjectId || !isFirebaseSessionActive()) return;
+    return subscribeFirestoreSubjectDetails(
+      activeSubjectId,
+      (qps) => {
+        setQuestionPapersBySubject((prev) => ({ ...prev, [activeSubjectId]: qps }));
+      },
+      (marks) => {
+        setMarksBySubject((prev) => ({ ...prev, [activeSubjectId]: marks }));
+      }
+    );
+  }, [userProfile?.uid, activeSubjectId]);
+
+  const handleSignOut = async () => {
+    await signOutAll();
     setUserProfile(null);
     setStudents([]);
     setSubjects([]);
@@ -112,6 +179,7 @@ function AppShell() {
     setMarksBySubject({});
     setTeachers([]);
     setAuditLogs([]);
+    setStorageFiles([]);
     setActiveRoute('overview');
     setActiveSubjectId(null);
   };
@@ -188,6 +256,27 @@ function AppShell() {
     setSettings(res.settings);
   };
 
+  const handleUploadCloudFile = async (params: {
+    file: Blob | File;
+    fileName: string;
+    contentType: string;
+    category: StorageFileCategory;
+    subjectId?: string | null;
+    assessmentId?: string | null;
+  }): Promise<StorageFileRecord> => {
+    if (!userProfile) {
+      throw new Error('Authentication required to upload files.');
+    }
+    const record = await uploadCloudFileApi({ ...params, user: userProfile });
+    setStorageFiles((prev) => [record, ...(prev ?? []).filter((f) => f.id !== record.id)]);
+    return record;
+  };
+
+  const handleDeleteCloudFile = async (record: StorageFileRecord) => {
+    await deleteCloudFileApi(record);
+    setStorageFiles((prev) => (prev ?? []).filter((f) => f.id !== record.id));
+  };
+
   if (!userProfile) {
     return (
       <AuthScreen onAuthenticated={handleAuthenticated} externalError={authError} />
@@ -231,6 +320,10 @@ function AppShell() {
               <span className="text-slate-400 mx-2">·</span>
               <span className="text-slate-500 font-normal">
                 {settings?.academicYear || '2026-27 (ODD)'}
+              </span>
+              <span className="text-slate-400 mx-2 hidden md:inline">·</span>
+              <span className="text-blue-700 font-semibold hidden md:inline">
+                {resolveUserSemesterId(userProfile) === 'SEM7' ? '7th Sem (AI&DS)' : '3rd Sem (Sec D)'}
               </span>
             </div>
           </div>
@@ -276,6 +369,7 @@ function AppShell() {
                   questionPapers={questionPapersBySubject[activeSubject.id] ?? []}
                   marks={marksBySubject[activeSubject.id] ?? []}
                   calc={activeCalc}
+                  storageFiles={storageFiles}
                   onSaveConfig={handleSaveSubjectConfig}
                   onSaveQuestionPaper={(qp) => handleSaveQuestionPaper(activeSubject.id, qp)}
                   onSaveMarks={(recs, detail) =>
@@ -283,15 +377,19 @@ function AppShell() {
                   }
                   onSaveStudent={handleSaveStudent}
                   onImportStudents={handleImportStudents}
+                  onUploadCloudFile={handleUploadCloudFile}
+                  onDeleteCloudFile={handleDeleteCloudFile}
                 />
               )}
 
               {activeRoute === 'students' && userProfile.role === 'ADMIN' && (
                 <StudentManagement
                   students={students}
+                  semesterId={resolveUserSemesterId(userProfile)}
                   isAdmin={true}
                   onSaveStudent={handleSaveStudent}
                   onImportStudents={handleImportStudents}
+                  onUploadCloudFile={handleUploadCloudFile}
                 />
               )}
 
@@ -311,6 +409,10 @@ function AppShell() {
                   calculationsBySubject={calculationsBySubject}
                   marksBySubject={marksBySubject}
                   isAdmin={userProfile.role === 'ADMIN'}
+                  user={userProfile}
+                  storageFiles={storageFiles}
+                  onUploadCloudFile={handleUploadCloudFile}
+                  onDeleteCloudFile={handleDeleteCloudFile}
                 />
               )}
 
@@ -322,7 +424,10 @@ function AppShell() {
                   auditLogs={auditLogs}
                   students={students}
                   subjects={subjects}
+                  storageFiles={storageFiles}
                   onSaveSettings={handleSaveSettings}
+                  onUploadCloudFile={handleUploadCloudFile}
+                  onDeleteCloudFile={handleDeleteCloudFile}
                 />
               )}
 
@@ -334,7 +439,10 @@ function AppShell() {
                   auditLogs={auditLogs}
                   students={students}
                   subjects={subjects}
+                  storageFiles={storageFiles}
                   onSaveSettings={handleSaveSettings}
+                  onUploadCloudFile={handleUploadCloudFile}
+                  onDeleteCloudFile={handleDeleteCloudFile}
                 />
               )}
             </>

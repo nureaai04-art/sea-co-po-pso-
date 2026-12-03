@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, RefreshCw, Save, Sparkles } from 'lucide-react';
 import { getProgramOutcomes } from '../data/subjectTemplates';
 import { deriveCoPoPsoFromQuestions } from '../services/attainmentEngine';
@@ -31,6 +31,19 @@ export const MappingMatrixEditor: React.FC<MappingMatrixEditorProps> = ({
     () => deriveCoPoPsoFromQuestions(subject, questionPapers),
     [subject, questionPapers]
   );
+
+  useEffect(() => {
+    const nextAuto = subject.autoMapFromQuestions ?? true;
+    setAutoSync(nextAuto);
+    const nextMatrix = nextAuto
+      ? mode === 'PO'
+        ? derived.coPoMatrix
+        : derived.coPsoMatrix
+      : mode === 'PO'
+      ? subject.coPoMatrix
+      : subject.coPsoMatrix;
+    setMatrix(structuredClone(nextMatrix));
+  }, [subject, mode, derived]);
 
   const displayedMatrix = autoSync
     ? mode === 'PO'
@@ -140,7 +153,7 @@ export const MappingMatrixEditor: React.FC<MappingMatrixEditorProps> = ({
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
             {autoSync
-              ? 'Auto-derived from selected questions, CO mark splits, and PO/PSO tags: r = Marks(COᵢ ∩ Outcomeⱼ) / Total Marks(COᵢ).'
+              ? 'Automatically applied & calculated from Question–CO–PO/PSO mappings: Ratio = Marks(COᵢ ∩ Outcomeⱼ) ÷ Total Marks(COᵢ).'
               : 'Manual override active · Scale: Blank = 0 (Not Mapped) · 1 = Low · 2 = Medium · 3 = High.'}
           </p>
         </div>

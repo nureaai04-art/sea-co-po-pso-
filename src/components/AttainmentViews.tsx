@@ -1,6 +1,21 @@
-import React from 'react';
-import { AlertCircle, BarChart3, Calculator, CheckCircle2 } from 'lucide-react';
-import { AttainmentCalculationResult, SubjectConfig } from '../types/academic';
+import React, { useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  BarChart3,
+  Calculator,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Lock,
+  Search,
+  Users,
+} from 'lucide-react';
+import { getProgramOutcomes } from '../data/subjectTemplates';
+import {
+  AttainmentCalculationResult,
+  StudentAttainmentResult,
+  SubjectConfig,
+} from '../types/academic';
 
 interface AttainmentViewsProps {
   subject: SubjectConfig;
@@ -8,10 +23,385 @@ interface AttainmentViewsProps {
   view: 'CO' | 'PO' | 'PSO';
 }
 
+const PrerequisiteGateBanner: React.FC<{ calc: AttainmentCalculationResult }> = ({ calc }) => {
+  const gate = calc.prerequisiteGate;
+  return (
+    <div
+      className={`rounded-2xl border p-4 text-xs flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 ${
+        gate.isMet
+          ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+          : 'bg-amber-50 border-amber-200 text-amber-900'
+      }`}
+    >
+      <div className="flex items-start gap-2.5">
+        {gate.isMet ? (
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+        ) : (
+          <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+        )}
+        <div>
+          <div className="font-bold">
+            {gate.isMet
+              ? 'Two IA + SEE Gate Satisfied — Cohort & Student Attainment Active'
+              : 'Calculation Gate Locked — Requires Required IAs + SEE'}
+          </div>
+          <div className="mt-0.5 text-[11px] opacity-90">{gate.message}</div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 shrink-0 font-mono text-[11px]">
+        {gate.requiredLabels.map((lbl) => {
+          const done = gate.enteredLabels.includes(lbl);
+          return (
+            <span
+              key={lbl}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-semibold ${
+                done
+                  ? 'bg-white border-emerald-300 text-emerald-800'
+                  : 'bg-white border-amber-300 text-amber-800'
+              }`}
+            >
+              {done ? '✓' : '✕'} {lbl}
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+interface StudentAttainmentSectionProps {
+  subject: SubjectConfig;
+  calc: AttainmentCalculationResult;
+  mode: 'CO' | 'PO' | 'PSO';
+}
+
+const StudentAttainmentSection: React.FC<StudentAttainmentSectionProps> = ({
+  subject,
+  calc,
+  mode,
+}) => {
+  const [search, setSearch] = useState('');
+  const [sectionFilter, setSectionFilter] = useState<'ALL' | 'Batch 1' | 'Batch 2'>('ALL');
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  const poList = useMemo(() => getProgramOutcomes(calc.poFramework), [calc.poFramework]);
+
+  const filteredStudents = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return calc.studentResults.filter((s) => {
+      if (sectionFilter !== 'ALL' && s.section !== sectionFilter) return false;
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        (s.usn || '').toLowerCase().includes(q) ||
+        String(s.serialNo).includes(q)
+      );
+    });
+  }, [calc.studentResults, search, sectionFilter]);
+
+  const calculatedCount = useMemo(
+    () => filteredStudents.filter((s) => s.eligible).length,
+    [filteredStudents]
+  );
+
+  const renderStatus = (stu: StudentAttainmentResult) => {
+    if (stu.eligible) {
+      return (
+        <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold whitespace-nowrap">
+          <CheckCircle2 className="w-3.5 h-3.5" />
+          Calculated
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 text-amber-700 font-semibold whitespace-nowrap">
+        <Lock className="w-3 h-3" />
+        Pending ({stu.missingAssessments.join(', ') || 'Marks'})
+      </span>
+    );
+  };
+
+  return (
+    <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+      <div className="px-5 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <Users className="w-4 h-4 text-[#0F2952]" />
+            <h3 className="text-base font-bold text-slate-900">
+              Student-Wise {mode} Attainment ({calculatedCount} / {filteredStudents.length} Students)
+            </h3>
+          </div>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {mode === 'CO'
+              ? 'Calculated per student ONLY when required IA1, IA2 & SEE marks are entered: Student CO[i] = (CIE % × Weight + SEE % × Weight) converted to 0.00–3.00.'
+              : `Calculated per student ONLY when required IA1, IA2 & SEE marks are entered: Student ${mode}[j] = Σ(M[i][j] × Student Final CO[i]) ÷ Σ(M[i][j]).`}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search student or USN..."
+              className="pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 w-48"
+            />
+          </div>
+          {calc.studentResults.some((s) => s.section === 'Batch 2') && (
+            <select
+              value={sectionFilter}
+              onChange={(e) => setSectionFilter(e.target.value as 'ALL' | 'Batch 1' | 'Batch 2')}
+              className="px-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-white text-slate-700"
+            >
+              <option value="ALL">All Batches</option>
+              <option value="Batch 1">Batch 1 (1–30)</option>
+              <option value="Batch 2">Batch 2 (31–60)</option>
+            </select>
+          )}
+        </div>
+      </div>
+
+      <div className="overflow-x-auto erp-scroll">
+        <table className="w-full text-left border-collapse text-xs">
+          <thead>
+            <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
+              <th className="py-2.5 px-3">#</th>
+              <th className="py-2.5 px-3">USN</th>
+              <th className="py-2.5 px-3">Student Name</th>
+              <th className="py-2.5 px-3">Batch</th>
+              {mode === 'CO' &&
+                subject.cos.map((c) => (
+                  <th key={c.code} className="py-2.5 px-3 text-right font-mono">
+                    {c.code}
+                  </th>
+                ))}
+              {mode === 'PO' &&
+                poList.map((p) => (
+                  <th key={p.code} className="py-2.5 px-2.5 text-right font-mono">
+                    {p.code}
+                  </th>
+                ))}
+              {mode === 'PSO' &&
+                subject.psos.map((p) => (
+                  <th key={p.code} className="py-2.5 px-3 text-right font-mono">
+                    {p.code}
+                  </th>
+                ))}
+              <th className="py-2.5 px-3 text-right">Avg {mode}</th>
+              <th className="py-2.5 px-3">Gate Status</th>
+              {mode === 'CO' && <th className="py-2.5 px-2 text-right">Detail</th>}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {filteredStudents.map((stu) => {
+              const isExpanded = expandedId === stu.studentId;
+              const colSpanCount =
+                6 +
+                (mode === 'CO'
+                  ? subject.cos.length + 1
+                  : mode === 'PO'
+                  ? poList.length
+                  : subject.psos.length);
+
+              return (
+                <React.Fragment key={stu.studentId}>
+                  <tr
+                    className={`hover:bg-slate-50/80 ${
+                      !stu.eligible ? 'bg-slate-50/40 text-slate-500' : ''
+                    }`}
+                  >
+                    <td className="py-2.5 px-3 font-mono tabular-nums">{stu.serialNo}</td>
+                    <td className="py-2.5 px-3 font-mono text-[11px]">{stu.usn || 'NULL'}</td>
+                    <td className="py-2.5 px-3 font-semibold text-slate-900 whitespace-nowrap">
+                      {stu.name}
+                    </td>
+                    <td className="py-2.5 px-3 whitespace-nowrap">{stu.section}</td>
+
+                    {mode === 'CO' &&
+                      subject.cos.map((c) => {
+                        const score = stu.coScores[c.code];
+                        const val = stu.eligible ? score?.finalCoLevel ?? null : null;
+                        return (
+                          <td
+                            key={c.code}
+                            className="py-2.5 px-3 text-right font-mono tabular-nums"
+                            title={
+                              stu.eligible && score
+                                ? `CIE: ${score.internalPct ?? '—'}% (${score.internalLevel ?? '—'}) · SEE: ${score.externalPct ?? '—'}% (${score.externalLevel ?? '—'})`
+                                : 'Requires 2 IAs + SEE'
+                            }
+                          >
+                            {val !== null ? (
+                              <span className="font-semibold text-[#0F2952]">{val.toFixed(2)}</span>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                        );
+                      })}
+
+                    {mode === 'PO' &&
+                      poList.map((p) => {
+                        const val = stu.eligible ? stu.poScores[p.code] ?? null : null;
+                        return (
+                          <td
+                            key={p.code}
+                            className="py-2.5 px-2.5 text-right font-mono tabular-nums"
+                          >
+                            {val !== null ? (
+                              <span className="font-semibold text-[#0F2952]">{val.toFixed(2)}</span>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                        );
+                      })}
+
+                    {mode === 'PSO' &&
+                      subject.psos.map((p) => {
+                        const val = stu.eligible ? stu.psoScores[p.code] ?? null : null;
+                        return (
+                          <td
+                            key={p.code}
+                            className="py-2.5 px-3 text-right font-mono tabular-nums"
+                          >
+                            {val !== null ? (
+                              <span className="font-semibold text-[#0F2952]">{val.toFixed(2)}</span>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                        );
+                      })}
+
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-slate-900">
+                      {mode === 'CO'
+                        ? stu.averageCo !== null
+                          ? stu.averageCo.toFixed(2)
+                          : '—'
+                        : mode === 'PO'
+                        ? stu.averagePo !== null
+                          ? stu.averagePo.toFixed(2)
+                          : '—'
+                        : stu.averagePso !== null
+                        ? stu.averagePso.toFixed(2)
+                        : '—'}
+                    </td>
+                    <td className="py-2.5 px-3">{renderStatus(stu)}</td>
+                    {mode === 'CO' && (
+                      <td className="py-2.5 px-2 text-right">
+                        {stu.eligible && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedId(isExpanded ? null : stu.studentId)
+                            }
+                            className="p-1 rounded-lg hover:bg-slate-200/70 text-slate-600 cursor-pointer"
+                            title="Inspect CIE & SEE breakdown"
+                          >
+                            {isExpanded ? (
+                              <ChevronUp className="w-4 h-4" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4" />
+                            )}
+                          </button>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+
+                  {mode === 'CO' && isExpanded && stu.eligible && (
+                    <tr className="bg-blue-50/40">
+                      <td colSpan={colSpanCount} className="p-4">
+                        <div className="text-[11px] font-bold text-[#0F2952] mb-2">
+                          {stu.name} ({stu.usn || `#${stu.serialNo}`}) — Individual CO, PO &amp; PSO Breakdown
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 mb-3">
+                          {subject.cos.map((c) => {
+                            const s = stu.coScores[c.code];
+                            return (
+                              <div
+                                key={c.code}
+                                className="p-2.5 rounded-xl bg-white border border-slate-200 text-[11px] flex items-center justify-between gap-2"
+                              >
+                                <div>
+                                  <span className="font-mono font-bold text-[#0F2952]">
+                                    {c.code}
+                                  </span>
+                                  <div className="text-slate-500 mt-0.5">
+                                    CIE: {s?.internalPct !== null ? `${s.internalPct}%` : '—'} · SEE:{' '}
+                                    {s?.externalPct !== null ? `${s.externalPct}%` : '—'}
+                                  </div>
+                                </div>
+                                <div className="text-right font-mono">
+                                  <div className="font-bold text-slate-900">
+                                    {s?.finalCoLevel !== null ? s.finalCoLevel.toFixed(2) : '—'}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400">Final / 3.00</div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <div className="flex flex-wrap gap-2 text-[11px] font-mono">
+                          {poList.map((p) => (
+                            <span
+                              key={p.code}
+                              className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-slate-700"
+                            >
+                              {p.code}:{' '}
+                              <strong className="text-[#0F2952]">
+                                {stu.poScores[p.code] !== null &&
+                                stu.poScores[p.code] !== undefined
+                                  ? (stu.poScores[p.code] as number).toFixed(2)
+                                  : 'N/A'}
+                              </strong>
+                            </span>
+                          ))}
+                          {subject.psos.map((p) => (
+                            <span
+                              key={p.code}
+                              className="px-2 py-1 rounded-lg bg-teal-50 border border-teal-200 text-teal-900"
+                            >
+                              {p.code}:{' '}
+                              <strong>
+                                {stu.psoScores[p.code] !== null &&
+                                stu.psoScores[p.code] !== undefined
+                                  ? (stu.psoScores[p.code] as number).toFixed(2)
+                                  : 'N/A'}
+                              </strong>
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
+              );
+            })}
+            {filteredStudents.length === 0 && (
+              <tr>
+                <td colSpan={12} className="py-8 text-center text-xs text-slate-500">
+                  No students match your current search or batch filter.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+};
+
 export const AttainmentViews: React.FC<AttainmentViewsProps> = ({ subject, calc, view }) => {
   if (view === 'CO') {
     return (
       <div className="space-y-6">
+        <PrerequisiteGateBanner calc={calc} />
+
         {/* Formula & Blockers Banner */}
         <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
           <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2">
@@ -54,93 +444,6 @@ export const AttainmentViews: React.FC<AttainmentViewsProps> = ({ subject, calc,
               </ul>
             </div>
           )}
-        </div>
-
-        {/* Visual CO Attainment Chart */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <BarChart3 className="w-4 h-4 text-[#0F2952]" />
-              <h3 className="text-base font-bold text-slate-900">
-                Course Outcome Attainment Profile (0.00 – 3.00)
-              </h3>
-            </div>
-            <div className="flex flex-wrap items-center gap-4 text-[11px] font-medium text-slate-600">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-sm bg-sky-500" />
-                CIE (Internal)
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-sm bg-teal-500" />
-                SEE (External)
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-sm bg-[#0F2952]" />
-                Final CO
-              </span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {calc.coResults.map((co) => {
-              const ciePct = co.internalLevel !== null ? (co.internalLevel / 3) * 100 : 0;
-              const seePct = co.externalLevel !== null ? (co.externalLevel / 3) * 100 : 0;
-              const finalPct = co.finalCoLevel !== null ? (co.finalCoLevel / 3) * 100 : 0;
-              return (
-                <div
-                  key={co.coCode}
-                  className="p-3.5 rounded-xl bg-slate-50/80 border border-slate-200/80 space-y-2 text-xs"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono font-bold text-[#0F2952]">{co.coCode}</span>
-                    <span className="font-mono font-bold text-slate-900">
-                      {co.finalCoLevel !== null ? `${co.finalCoLevel.toFixed(2)} / 3.00` : 'Pending'}
-                    </span>
-                  </div>
-                  <div className="space-y-1.5">
-                    <div className="flex items-center gap-2">
-                      <span className="w-10 text-[10px] font-mono text-slate-500">CIE</span>
-                      <div className="flex-1 h-2 bg-slate-200 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-sky-500 rounded-full transition-all"
-                          style={{ width: `${Math.min(100, ciePct)}%` }}
-                        />
-                      </div>
-                      <span className="w-9 text-right font-mono text-[10px] text-slate-700">
-                        {co.internalLevel !== null ? co.internalLevel.toFixed(2) : '—'}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="w-10 text-[10px] font-mono text-slate-500">SEE</span>
-                      <div className="flex-1 h-2 bg-slate-200 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-teal-500 rounded-full transition-all"
-                          style={{ width: `${Math.min(100, seePct)}%` }}
-                        />
-                      </div>
-                      <span className="w-9 text-right font-mono text-[10px] text-slate-700">
-                        {co.externalLevel !== null ? co.externalLevel.toFixed(2) : '—'}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="w-10 text-[10px] font-mono font-semibold text-[#0F2952]">
-                        Final
-                      </span>
-                      <div className="flex-1 h-2.5 bg-slate-200 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-[#0F2952] rounded-full transition-all"
-                          style={{ width: `${Math.min(100, finalPct)}%` }}
-                        />
-                      </div>
-                      <span className="w-9 text-right font-mono font-bold text-[10px] text-[#0F2952]">
-                        {co.finalCoLevel !== null ? co.finalCoLevel.toFixed(2) : '—'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
         </div>
 
         {/* Final CO Summary Table */}
@@ -207,6 +510,9 @@ export const AttainmentViews: React.FC<AttainmentViewsProps> = ({ subject, calc,
             </table>
           </div>
         </div>
+
+        {/* Student-Wise CO Attainment Table */}
+        <StudentAttainmentSection subject={subject} calc={calc} mode="CO" />
 
         {/* Question-level Traceability Table */}
         <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
@@ -288,6 +594,8 @@ export const AttainmentViews: React.FC<AttainmentViewsProps> = ({ subject, calc,
 
   return (
     <div className="space-y-5">
+      <PrerequisiteGateBanner calc={calc} />
+
       <div className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-slate-900">{title}</h2>
@@ -409,6 +717,9 @@ export const AttainmentViews: React.FC<AttainmentViewsProps> = ({ subject, calc,
           </table>
         </div>
       </div>
+
+      {/* Student-Wise PO or PSO Attainment Table */}
+      <StudentAttainmentSection subject={subject} calc={calc} mode={view} />
     </div>
   );
 };

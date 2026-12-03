@@ -18,21 +18,44 @@ import {
   exportWorkbookToXlsx,
   parseSpreadsheetFile,
 } from '../services/exportService';
-import { Student, StudentSection, StudentStatus } from '../types/academic';
+import { resolveStudentSemesterId } from '../data/masterStudents';
+import {
+  SemesterId,
+  StorageFileCategory,
+  StorageFileRecord,
+  Student,
+  StudentSection,
+  StudentStatus,
+} from '../types/academic';
 
 interface StudentManagementProps {
   students: Student[];
+  semesterId?: SemesterId;
   isAdmin: boolean;
   onSaveStudent: (student: Student, isNew: boolean) => Promise<void>;
   onImportStudents: (students: Student[]) => Promise<void>;
+  onUploadCloudFile?: (params: {
+    file: Blob | File;
+    fileName: string;
+    contentType: string;
+    category: StorageFileCategory;
+    subjectId?: string | null;
+    assessmentId?: string | null;
+  }) => Promise<StorageFileRecord>;
 }
 
 export const StudentManagement: React.FC<StudentManagementProps> = ({
   students,
+  semesterId,
   isAdmin,
   onSaveStudent,
   onImportStudents,
+  onUploadCloudFile,
 }) => {
+  const isSem7 =
+    semesterId === 'SEM7' ||
+    (students.length > 0 && students.every((s) => resolveStudentSemesterId(s) === 'SEM7'));
+  const hasBatch2 = useMemo(() => students.some((s) => s.section === 'Batch 2'), [students]);
   const [search, setSearch] = useState('');
   const [sectionFilter, setSectionFilter] = useState<'ALL' | StudentSection>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | StudentStatus>('ACTIVE');
@@ -69,15 +92,16 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
     setEditing({
       isNew: true,
       student: {
-        id: `stu_${Date.now()}`,
+        id: isSem7 ? `sem7_stu_${Date.now()}` : `stu_${Date.now()}`,
         serialNo: maxSerial + 1,
         usn: null,
         name: '',
         section: 'Batch 1',
+        semesterId: isSem7 ? 'SEM7' : 'SEM3',
         quota: null,
         contact: null,
         status: 'ACTIVE',
-        sourceNote: null,
+        sourceNote: isSem7 ? '7th Sem · Branch: AI&DS' : 'Branch: AI&DS',
         createdAt: now,
         updatedAt: now,
       },
@@ -111,7 +135,10 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
   };
 
   const handleExportExcel = () => {
-    exportWorkbookToXlsx('SEA_College_Section_D_Students.xlsx', [
+    const filePrefix = isSem7
+      ? 'SEA_College_7th_Sem_Students'
+      : 'SEA_College_Section_D_Students';
+    exportWorkbookToXlsx(`${filePrefix}.xlsx`, [
       {
         name: 'Students',
         rows: filtered.map((s) => ({
@@ -129,8 +156,11 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
   };
 
   const handleExportCsv = () => {
+    const filePrefix = isSem7
+      ? 'SEA_College_7th_Sem_Students'
+      : 'SEA_College_Section_D_Students';
     exportRowsToCsv(
-      'SEA_College_Section_D_Students.csv',
+      `${filePrefix}.csv`,
       ['Serial No', 'USN', 'Name', 'Batch', 'Quota', 'Contact', 'Status'],
       filtered.map((s) => [
         s.serialNo,
@@ -183,7 +213,21 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
 
       if (toSave.length > 0) {
         await onImportStudents(toSave);
-        setFeedback(`Imported ${toSave.length} student record(s) cleanly.`);
+        let archivedNote = '';
+        if (onUploadCloudFile) {
+          try {
+            await onUploadCloudFile({
+              file,
+              fileName: `Student_Import_${new Date().toISOString().slice(0, 10)}_${file.name}`,
+              contentType: file.type || 'application/octet-stream',
+              category: 'STUDENT_IMPORT',
+            });
+            archivedNote = ' Source file archived to Storage.';
+          } catch {
+            // Keep roster import successful even in local/Express mode without Google Auth
+          }
+        }
+        setFeedback(`Imported ${toSave.length} student record(s) cleanly.${archivedNote}`);
       } else {
         setFeedback('No valid student rows found in the selected file.');
       }
@@ -204,13 +248,15 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
       <div className="bg-white rounded-2xl border border-slate-200 p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900">
-            Master Student Register · Section D (Batch 1 & Batch 2)
+            {isSem7
+              ? 'Master Student Register · VII Semester AI&DS'
+              : 'Master Student Register · Section D (Batch 1 & Batch 2)'}
           </h1>
           <p className="text-xs text-slate-500 mt-1">
             {students.filter((s) => s.status === 'ACTIVE').length} Active ·{' '}
             {students.filter((s) => s.status === 'INACTIVE').length} Inactive ·{' '}
-            {students.filter((s) => s.status === 'ARCHIVED').length} Archived · Branch: AI&amp;DS
-            (USN 1SP25AD001–1SP25AD060)
+            {students.filter((s) => s.status === 'ARCHIVED').length} Archived · Branch: AI&amp;DS (
+            {isSem7 ? 'USN 1SP23AD001–1SP23AD032' : 'USN 1SP25AD001–1SP25AD060'})
           </p>
         </div>
 
@@ -278,25 +324,27 @@ export const StudentManagement: React.FC<StudentManagementProps> = ({
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
-              {(['ALL', 'Batch 1', 'Batch 2'] as const).map((sec) => (
-                <button
-                  key={sec}
-                  type="button"
-                  onClick={() => {
-                    setSectionFilter(sec);
-                    setPage(1);
-                  }}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-                    sectionFilter === sec
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {sec === 'ALL' ? 'All Batches' : sec}
-                </button>
-              ))}
-            </div>
+            {hasBatch2 && (
+              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+                {(['ALL', 'Batch 1', 'Batch 2'] as const).map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => {
+                      setSectionFilter(sec);
+                      setPage(1);
+                    }}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                      sectionFilter === sec
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {sec === 'ALL' ? 'All Batches' : sec}
+                  </button>
+                ))}
+              </div>
+            )}
 
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
               {(['ACTIVE', 'INACTIVE', 'ARCHIVED', 'ALL'] as const).map((st) => (

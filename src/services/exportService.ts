@@ -1,6 +1,7 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
+import { isExcludedAssessment } from './attainmentEngine';
 import {
   AttainmentCalculationResult,
   Student,
@@ -26,6 +27,21 @@ export function exportRowsToCsv(filename: string, headers: string[], rows: (stri
   link.download = filename.endsWith('.csv') ? filename : `${filename}.csv`;
   link.click();
   URL.revokeObjectURL(url);
+}
+
+export function buildWorkbookXlsxBlob(
+  sheets: Array<{ name: string; rows: Record<string, string | number | null>[] }>
+): Blob {
+  const wb = XLSX.utils.book_new();
+  for (const sheet of sheets) {
+    const ws = XLSX.utils.json_to_sheet(sheet.rows);
+    const safeName = sheet.name.replace(/[\\/?*[\]]/g, '').slice(0, 31) || 'Sheet1';
+    XLSX.utils.book_append_sheet(wb, ws, safeName);
+  }
+  const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  return new Blob([out], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
 }
 
 export function exportWorkbookToXlsx(
@@ -54,13 +70,13 @@ export async function parseSpreadsheetFile(
   });
 }
 
-export function exportSubjectPdfReport(params: {
+function buildSubjectPdfDocument(params: {
   subject: SubjectConfig;
   settings: SystemSettings | null;
   students: Student[];
   marks: StudentMarkRecord[];
   calc: AttainmentCalculationResult;
-}) {
+}): jsPDF {
   const { subject, settings, students, marks, calc } = params;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const college = settings?.collegeName || 'SEA College of Engineering and Technology';
@@ -82,7 +98,7 @@ export function exportSubjectPdfReport(params: {
   doc.setTextColor(15, 23, 42);
   doc.setFontSize(10);
   const metaRows = [
-    ['Subject', `${subject.name} (${subject.code})`, 'Semester / Group', `${subject.semester} · ${subject.studentGroup || 'D Section'}`],
+    ['Subject', `${subject.name} (${subject.code})`, 'Semester / Group', `${subject.semester} · ${subject.studentGroup || (subject.semester?.toLowerCase().includes('7th') ? 'VII Sem · Hall NB001' : 'D Section')}`],
     ['Academic Year', subject.academicYear, 'Assigned Faculty', subject.assignedTeacherName || 'Unassigned'],
     ['Formula Used', calc.formulaUsed, 'Config Version', `v${subject.configVersion}`],
   ];
@@ -181,9 +197,7 @@ export function exportSubjectPdfReport(params: {
 
   // 4. Student Marks Snapshot (Page 2+)
   const activeStudents = students.filter((s) => s.status !== 'ARCHIVED');
-  const activeAssessments = subject.assessments.filter(
-    (a) => String(a.category).toUpperCase() !== 'IA3' && a.id.toLowerCase() !== 'ia3'
-  );
+  const activeAssessments = subject.assessments.filter((a) => !isExcludedAssessment(a));
   if (activeStudents.length > 0) {
     doc.addPage();
     doc.setFont('helvetica', 'bold');
@@ -213,5 +227,90 @@ export function exportSubjectPdfReport(params: {
     });
   }
 
-  doc.save(`${subject.code}_CO_PO_PSO_Report.pdf`);
+  // 5. Student-Wise CO, PO & PSO Attainment (Filtered to passed students list)
+  const allowedIds = new Set(activeStudents.map((s) => s.id));
+  const filteredStuResults = (calc.studentResults ?? []).filter((sr) =>
+    allowedIds.has(sr.studentId)
+  );
+  if (filteredStuResults.length > 0) {
+    doc.addPage();
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.text(`5. Student-Wise CO Attainment (${subject.code})`, 14, 15);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.text(calc.prerequisiteGate.message, 14, 21);
+
+    const coCodes = subject.cos.map((c) => c.code);
+    autoTable(doc, {
+      startY: 25,
+      head: [['#', 'USN', 'Student Name', ...coCodes, 'Avg CO', 'Status']],
+      body: filteredStuResults.map((sr) => [
+        sr.serialNo,
+        sr.usn || 'NULL',
+        sr.name,
+        ...coCodes.map((code) => {
+          const val = sr.eligible ? sr.coScores[code]?.finalCoLevel ?? null : null;
+          return val !== null ? val.toFixed(2) : '—';
+        }),
+        sr.averageCo !== null ? sr.averageCo.toFixed(2) : '—',
+        sr.eligible ? 'Calculated' : `Pending (${sr.missingAssessments.join(',')})`,
+      ]),
+      styles: { fontSize: 7, cellPadding: 1.6 },
+      headStyles: { fillColor: [15, 41, 82] },
+    });
+
+    doc.addPage('a4', 'landscape');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.text(`6. Student-Wise PO & PSO Attainment (${subject.code})`, 14, 15);
+
+    const poCodes = calc.poResults.map((p) => p.code);
+    const psoCodes = calc.psoResults.map((p) => p.code);
+    autoTable(doc, {
+      startY: 20,
+      head: [['#', 'USN', 'Name', ...poCodes, 'Avg PO', ...psoCodes, 'Avg PSO']],
+      body: filteredStuResults.map((sr) => [
+        sr.serialNo,
+        sr.usn || 'NULL',
+        sr.name,
+        ...poCodes.map((code) => {
+          const val = sr.eligible ? sr.poScores[code] ?? null : null;
+          return val !== null ? val.toFixed(2) : '—';
+        }),
+        sr.averagePo !== null ? sr.averagePo.toFixed(2) : '—',
+        ...psoCodes.map((code) => {
+          const val = sr.eligible ? sr.psoScores[code] ?? null : null;
+          return val !== null ? val.toFixed(2) : '—';
+        }),
+        sr.averagePso !== null ? sr.averagePso.toFixed(2) : '—',
+      ]),
+      styles: { fontSize: 6.5, cellPadding: 1.4 },
+      headStyles: { fillColor: [13, 148, 136] },
+    });
+  }
+
+  return doc;
+}
+
+export function buildSubjectPdfBlob(params: {
+  subject: SubjectConfig;
+  settings: SystemSettings | null;
+  students: Student[];
+  marks: StudentMarkRecord[];
+  calc: AttainmentCalculationResult;
+}): Blob {
+  const doc = buildSubjectPdfDocument(params);
+  return doc.output('blob');
+}
+
+export function exportSubjectPdfReport(params: {
+  subject: SubjectConfig;
+  settings: SystemSettings | null;
+  students: Student[];
+  marks: StudentMarkRecord[];
+  calc: AttainmentCalculationResult;
+}) {
+  const doc = buildSubjectPdfDocument(params);
+  doc.save(`${params.subject.code}_CO_PO_PSO_Report.pdf`);
 }

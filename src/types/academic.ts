@@ -1,5 +1,7 @@
 export type UserRole = 'ADMIN' | 'TEACHER';
 
+export type SemesterId = 'SEM3' | 'SEM7';
+
 export type AccountStatus = 'ACTIVE' | 'INACTIVE';
 
 export interface UserProfile {
@@ -8,6 +10,7 @@ export interface UserProfile {
   email: string;
   displayName: string;
   role: UserRole;
+  semesterId?: SemesterId;
   department?: string | null;
   assignedSubjectIds: string[];
   status: AccountStatus;
@@ -21,6 +24,7 @@ export interface LoginAccountSummary {
   email: string;
   displayName: string;
   role: UserRole;
+  semesterId?: SemesterId;
   assignedSubjectIds: string[];
   status: AccountStatus;
 }
@@ -47,6 +51,7 @@ export interface Student {
   usn: string | null;
   name: string;
   section: StudentSection;
+  semesterId?: SemesterId;
   quota: string | null;
   contact: string | null;
   status: StudentStatus;
@@ -182,6 +187,7 @@ export interface SubjectConfig {
   code: string;
   name: string;
   semester: string;
+  semesterId?: SemesterId;
   academicYear: string;
   credits: number;
   type: SubjectType;
@@ -208,6 +214,38 @@ export interface SubjectConfig {
   psoStatus: WorkflowStatus;
   lastCalculatedAt?: string | null;
   updatedAt: string;
+}
+
+export interface TimetableCell {
+  label: string;
+  colSpan?: number;
+  subjectId?: string;
+  kind?: 'THEORY' | 'LAB' | 'PROJECT' | 'OTHER' | 'EMPTY';
+}
+
+export interface TimetableRow {
+  day: string;
+  cells: TimetableCell[]; // covers periods 1..7 (with colSpan summing to 7)
+}
+
+export interface SemesterTimetable {
+  semesterId: SemesterId;
+  semesterLabel: string;
+  classTeacher: string;
+  hodName: string;
+  lectureHall: string;
+  wefDate: string;
+  preparedBy: string;
+  periods: Array<{ period: number; time: string }>;
+  rows: TimetableRow[];
+  courseAllocations: Array<{
+    code: string;
+    subjectId: string;
+    shortCode: string;
+    name: string;
+    facultyName: string;
+    kind: 'THEORY' | 'LAB' | 'PROJECT';
+  }>;
 }
 
 // --- Calculation Output Types ---
@@ -261,6 +299,42 @@ export interface PoPsoAttainmentResult {
   status: 'Not Mapped' | 'Mapping Pending' | 'Incomplete CO' | 'Calculated';
 }
 
+export interface AssessmentGateInfo {
+  isMet: boolean;
+  requiredLabels: string[];
+  enteredLabels: string[];
+  missingLabels: string[];
+  eligibleStudentsCount: number;
+  totalActiveStudents: number;
+  message: string;
+}
+
+export interface StudentCoScore {
+  coCode: string;
+  internalPct: number | null;
+  externalPct: number | null;
+  internalLevel: number | null;
+  externalLevel: number | null;
+  directLevel: number | null;
+  finalCoLevel: number | null;
+}
+
+export interface StudentAttainmentResult {
+  studentId: string;
+  serialNo: number;
+  usn: string | null;
+  name: string;
+  section: StudentSection;
+  eligible: boolean;
+  missingAssessments: string[];
+  coScores: Record<string, StudentCoScore>;
+  poScores: Record<string, number | null>;
+  psoScores: Record<string, number | null>;
+  averageCo: number | null;
+  averagePo: number | null;
+  averagePso: number | null;
+}
+
 export interface AttainmentCalculationResult {
   subjectId: string;
   configVersion: number;
@@ -273,6 +347,8 @@ export interface AttainmentCalculationResult {
   coResults: CoAttainmentResult[];
   poResults: PoPsoAttainmentResult[];
   psoResults: PoPsoAttainmentResult[];
+  prerequisiteGate: AssessmentGateInfo;
+  studentResults: StudentAttainmentResult[];
   assessmentStats: {
     assessmentId: string;
     name: string;
@@ -316,3 +392,27 @@ export interface SystemSettings {
   updatedByUid?: string | null;
   updatedAt: string;
 }
+
+export type StorageFileCategory =
+  | 'REPORT_PDF'
+  | 'REPORT_XLSX'
+  | 'QUESTION_PAPER'
+  | 'STUDENT_IMPORT'
+  | 'BACKUP_JSON'
+  | 'OTHER';
+
+export interface StorageFileRecord {
+  id: string;
+  name: string;
+  category: StorageFileCategory;
+  subjectId?: string | null;
+  assessmentId?: string | null;
+  storagePath: string;
+  downloadUrl: string;
+  contentType: string;
+  sizeBytes: number;
+  uploadedByUid: string;
+  uploadedByName: string;
+  createdAt: string;
+}
+

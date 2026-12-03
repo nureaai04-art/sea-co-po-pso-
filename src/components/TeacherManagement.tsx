@@ -25,13 +25,18 @@ export const TeacherManagement: React.FC<TeacherManagementProps> = ({
   const safeSubjects = Array.isArray(subjects) ? subjects : [];
   const safeUsers = Array.isArray(users) ? users : [];
   const teacherAccounts = safeUsers.filter((u) => u?.role === 'TEACHER');
+  const isSem7Scope = safeSubjects.some((s) => s.semester?.toLowerCase().includes('7th'));
+  const defaultDept = isSem7Scope
+    ? 'Artificial Intelligence and Data Science'
+    : 'Computer Science & Engineering';
+  const sampleId = isSem7Scope ? 'bai701' : '1bcs302';
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingUid, setEditingUid] = useState<string | undefined>(undefined);
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
-  const [department, setDepartment] = useState('Computer Science & Engineering');
+  const [department, setDepartment] = useState(defaultDept);
   const [assignedSubjectIds, setAssignedSubjectIds] = useState<string[]>([]);
   const [status, setStatus] = useState<'ACTIVE' | 'INACTIVE'>('ACTIVE');
   const [saving, setSaving] = useState(false);
@@ -42,7 +47,7 @@ export const TeacherManagement: React.FC<TeacherManagementProps> = ({
     setEmail('');
     setUsername('');
     setDisplayName('');
-    setDepartment('Computer Science & Engineering');
+    setDepartment(defaultDept);
     setAssignedSubjectIds([]);
     setStatus('ACTIVE');
     setModalOpen(true);
@@ -53,7 +58,7 @@ export const TeacherManagement: React.FC<TeacherManagementProps> = ({
     setEmail(u.email);
     setUsername(u.username);
     setDisplayName(u.displayName);
-    setDepartment(u.department || 'Computer Science & Engineering');
+    setDepartment(u.department || defaultDept);
     setAssignedSubjectIds(u.assignedSubjectIds || []);
     setStatus(u.status);
     setModalOpen(true);
@@ -239,7 +244,7 @@ export const TeacherManagement: React.FC<TeacherManagementProps> = ({
                     type="text"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder="1bcs302"
+                    placeholder={sampleId}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono"
                   />
                 </div>
@@ -254,7 +259,7 @@ export const TeacherManagement: React.FC<TeacherManagementProps> = ({
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="1bcs302@seacet.edu.in"
+                    placeholder={`${sampleId}@seacet.edu.in`}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200"
                   />
                 </div>

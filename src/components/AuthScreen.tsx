@@ -1,17 +1,19 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   ArrowRight,
   BookOpen,
+  CalendarDays,
   CheckCircle2,
   GraduationCap,
   RefreshCw,
   ShieldCheck,
   User,
 } from 'lucide-react';
+import { resolveUserSemesterId } from '../data/subjectTemplates';
 import { fetchLoginAccounts, loginWithAccount } from '../services/apiClient';
 import { logError } from '../services/logger';
-import { LoginAccountSummary, UserProfile } from '../types/academic';
+import { LoginAccountSummary, SemesterId, UserProfile } from '../types/academic';
 
 interface AuthScreenProps {
   onAuthenticated: (user: UserProfile) => void;
@@ -23,10 +25,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   externalError,
 }) => {
   const [accounts, setAccounts] = useState<LoginAccountSummary[]>([]);
+  const [selectedSem, setSelectedSem] = useState<SemesterId>('SEM3');
   const [loadingAccounts, setLoadingAccounts] = useState(true);
   const [manualIdentifier, setManualIdentifier] = useState('');
   const [signingUid, setSigningUid] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(externalError ?? null);
+
+  useEffect(() => {
+    if (externalError) {
+      setError(externalError);
+    }
+  }, [externalError]);
 
   const loadAccounts = useCallback(() => {
     let active = true;
@@ -83,9 +92,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     await handleDirectLogin(manualIdentifier);
   };
 
-  const safeAccounts = Array.isArray(accounts) ? accounts : [];
-  const adminAccount = safeAccounts.find((a) => a?.role === 'ADMIN');
-  const teacherAccounts = safeAccounts.filter((a) => a?.role === 'TEACHER');
+  const { adminAccount, teacherAccounts } = useMemo(() => {
+    const safeAccounts = Array.isArray(accounts) ? accounts : [];
+    const semAccounts = safeAccounts.filter((acc) => {
+      const semId = acc.semesterId ?? resolveUserSemesterId(acc);
+      return semId === selectedSem;
+    });
+    return {
+      adminAccount: semAccounts.find((a) => a?.role === 'ADMIN') ?? null,
+      teacherAccounts: semAccounts.filter((a) => a?.role === 'TEACHER'),
+    };
+  }, [accounts, selectedSem]);
+
+  const busy = signingUid !== null;
+  const isSem7 = selectedSem === 'SEM7';
 
   return (
     <div className="min-h-screen bg-[#F4F7FB] flex items-center justify-center p-4 lg:p-8">
@@ -103,14 +123,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <span>SEA College of Engineering and Technology</span>
             </div>
 
-            <div className="space-y-3">
+            <div className="space-y-2.5">
+              <div className="text-xs font-mono uppercase tracking-wider text-cyan-300">
+                Academic Year 2026–27 (ODD) · {isSem7 ? 'VII Semester' : 'III Semester'}
+              </div>
               <h1 className="text-3xl font-bold tracking-tight leading-tight text-balance">
                 CO–PO–PSO Attainment Management System
               </h1>
-
             </div>
 
             <div className="pt-4 border-t border-white/15 space-y-3 text-xs text-cyan-100/95">
+              <div className="flex items-start gap-2.5">
+                <ShieldCheck className="w-4 h-4 shrink-0 text-cyan-300 mt-0.5" />
+                <span>
+                  <strong>Role-Based OBE Workspace:</strong> Persist student marks, question splits,
+                  and CO–PO–PSO attainment reports under VTU 2025 &amp; NBA GAPC v4.0 rules.
+                </span>
+              </div>
               <div className="flex items-start gap-2.5">
                 <CheckCircle2 className="w-4 h-4 shrink-0 text-cyan-300 mt-0.5" />
                 <span>
@@ -121,32 +150,83 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <div className="flex items-start gap-2.5">
                 <BookOpen className="w-4 h-4 shrink-0 text-cyan-300 mt-0.5" />
                 <span>
-                  <strong>Auto-Mapping:</strong> CO–PO &amp; CO–PSO matrices automatically compute
-                  from selected questions, CO mark splits, and PO/PSO tags.
+                  <strong>Auto-Mapping:</strong> CO–PO &amp; CO–PSO matrices automatically apply
+                  and calculate from selected questions, CO mark splits, and PO/PSO tags.
                 </span>
               </div>
+              {isSem7 && (
+                <div className="flex items-start gap-2.5">
+                  <CalendarDays className="w-4 h-4 shrink-0 text-cyan-300 mt-0.5" />
+                  <span>
+                    <strong>7th Sem Timetable &amp; Register:</strong> Class Teacher Prof.
+                    Rajasekaran K · Hall NB001 · WEF 20/07/2026 · HOD Dr. Dhivya Karunya S.
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 
           <div className="relative z-10 mt-8 pt-4 border-t border-white/15 text-xs text-cyan-100/80">
-            60 AI&amp;DS Section D Students · 9 Courses · IA3 Excluded
+            {isSem7
+              ? '26 AI&DS VII Sem Students · 6 Courses · IA3 & CCA Excluded'
+              : '60 AI&DS Section D Students · 8 Courses · IA3 & CCA Excluded'}
           </div>
 
           <div className="pointer-events-none absolute -bottom-24 -right-24 w-72 h-72 rounded-full bg-cyan-400/20 blur-3xl" />
         </div>
 
-        {/* Right Instant Account Selection Grid */}
-        <div className="lg:col-span-7 p-7 lg:p-10 flex flex-col justify-center space-y-6">
-          <div>
-            <div className="text-xs font-semibold text-blue-700 mb-1">
-              One-Click Portal Access (No Password Required)
+        {/* Right Sign-In & Semester-Scoped Account Selection */}
+        <div className="lg:col-span-7 p-7 lg:p-10 flex flex-col justify-center space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div>
+              <div className="text-xs font-semibold text-blue-700 mb-1">
+                SEA College of Engineering &amp; Technology ·{' '}
+                {isSem7 ? 'AI&DS (VII Sem)' : 'CSE (AI&DS) · Section D'}
+              </div>
+              <h2 className="text-2xl font-bold text-slate-900 tracking-tight">
+                Select Semester &amp; Faculty Role
+              </h2>
             </div>
-            <h2 className="text-2xl font-bold text-slate-900 tracking-tight">
-              Choose Admin or Subject Teacher
-            </h2>
-            <p className="text-xs text-slate-500 mt-1">
-              Click any card below to sign in directly to your workspace.
-            </p>
+
+            {/* Dual-Semester Switcher */}
+            <div
+              className="inline-grid grid-cols-2 p-1 rounded-2xl bg-slate-100 border border-slate-200 shrink-0"
+              role="tablist"
+              aria-label="Select Semester"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={selectedSem === 'SEM3'}
+                onClick={() => {
+                  setSelectedSem('SEM3');
+                  setError(null);
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  selectedSem === 'SEM3'
+                    ? 'bg-[#0F2952] text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                3rd Sem
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={selectedSem === 'SEM7'}
+                onClick={() => {
+                  setSelectedSem('SEM7');
+                  setError(null);
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  selectedSem === 'SEM7'
+                    ? 'bg-[#0F2952] text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                7th Sem
+              </button>
+            </div>
           </div>
 
           {error && (
@@ -177,7 +257,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               {adminAccount && (
                 <button
                   type="button"
-                  disabled={signingUid !== null}
+                  disabled={busy}
                   onClick={() => handleDirectLogin(adminAccount.username, adminAccount.uid)}
                   className="w-full text-left p-4 rounded-2xl bg-gradient-to-r from-[#0F2952] to-[#1D4ED8] text-white hover:opacity-95 transition-all cursor-pointer flex items-center justify-between gap-4 shadow-sm disabled:opacity-60"
                 >
@@ -188,7 +268,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     <div className="min-w-0">
                       <div className="text-sm font-bold truncate">{adminAccount.displayName}</div>
                       <div className="text-xs text-cyan-200 font-mono truncate">
-                        Full Read/Write Access · All 9 Subjects &amp; Master Students
+                        {isSem7
+                          ? 'Full Read/Write Access · 6 Courses · 26 Students · Hall NB001'
+                          : 'Full Read/Write Access · All 8 Subjects & 60 Students'}
                       </div>
                     </div>
                   </div>
@@ -201,7 +283,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
               <div>
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
-                  All Subject Teachers ({teacherAccounts.length})
+                  {isSem7 ? '7th Semester' : '3rd Semester'} Subject Teachers (
+                  {teacherAccounts.length})
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                   {teacherAccounts.map((acc) => {
@@ -209,15 +292,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       ? acc.assignedSubjectIds
                       : [];
                     const subjectCode = assignedIds[0] || (acc.username || '').toUpperCase();
-                    const subjectTitle = (acc.displayName || subjectCode)
+                    const stripped = (acc.displayName || subjectCode)
                       .replace(`${subjectCode} · `, '')
                       .replace(' Faculty', '');
+                    const [subjectTitle, facultyName] = stripped.includes(' — ')
+                      ? stripped.split(' — ')
+                      : [stripped, ''];
                     const isSigning = signingUid === acc.uid;
                     return (
                       <button
                         key={acc.uid}
                         type="button"
-                        disabled={signingUid !== null}
+                        disabled={busy}
                         onClick={() => handleDirectLogin(acc.username, acc.uid)}
                         className="group text-left p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-blue-50/70 hover:border-blue-400 transition-all cursor-pointer flex flex-col justify-between gap-2 disabled:opacity-60"
                       >
@@ -227,8 +313,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                           </span>
                           <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-blue-600 group-hover:translate-x-0.5 transition-all" />
                         </div>
-                        <div className="text-xs font-medium text-slate-700 line-clamp-2 leading-snug">
-                          {isSigning ? 'Signing in...' : subjectTitle}
+                        <div className="space-y-0.5">
+                          <div className="text-xs font-semibold text-slate-800 line-clamp-2 leading-snug">
+                            {isSigning ? 'Signing in...' : subjectTitle}
+                          </div>
+                          {facultyName && !isSigning && (
+                            <div className="text-[11px] text-slate-500 line-clamp-1">
+                              {facultyName}
+                            </div>
+                          )}
                         </div>
                       </button>
                     );
@@ -238,7 +331,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </div>
           )}
 
-          {/* Optional Direct ID Entry for Newly Added Faculty */}
+          {/* Optional Direct ID Entry */}
           <form
             onSubmit={handleManualSubmit}
             className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
@@ -249,13 +342,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 type="text"
                 value={manualIdentifier}
                 onChange={(e) => setManualIdentifier(e.target.value)}
-                placeholder="Or enter subject code / login ID (e.g. 1bcs302 or admin)"
+                placeholder={
+                  isSem7
+                    ? 'Or enter subject code / login ID (e.g. bai701 or admin_sem7)'
+                    : 'Or enter subject code / login ID (e.g. 1bcs302 or admin)'
+                }
                 className="w-full pl-10 pr-4 py-2 text-xs font-mono rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
               />
             </div>
             <button
               type="submit"
-              disabled={signingUid !== null || !manualIdentifier.trim()}
+              disabled={busy || !manualIdentifier.trim()}
               className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-45 shrink-0"
             >
               Sign In

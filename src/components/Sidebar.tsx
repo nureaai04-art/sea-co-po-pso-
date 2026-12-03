@@ -100,6 +100,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
+  const isSem7 =
+    user.semesterId === 'SEM7' ||
+    user.username?.toLowerCase() === 'admin_sem7' ||
+    subjects.some((s) => s.semesterId === 'SEM7' || (s.semester || '').toLowerCase().includes('7th'));
+
   const sidebarContent = (
     <div className="h-full flex flex-col bg-[#0B1F44] text-slate-100 w-72 shrink-0">
       {/* Brand Block */}
@@ -110,7 +115,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
           <div className="min-w-0">
             <div className="text-sm font-bold text-white truncate">SEA College OBE</div>
-            <div className="text-xs text-cyan-200/80 truncate">CO–PO–PSO Portal</div>
+            <div className="text-xs text-cyan-200/80 truncate">
+              {isSem7 ? '7th Sem · AI&DS' : '3rd Sem · Section D'}
+            </div>
           </div>
         </div>
         <button
